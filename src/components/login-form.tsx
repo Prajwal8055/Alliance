@@ -1,12 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 const MAX_ATTEMPTS = 5;
 
 export function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const idleLogout = searchParams.get("reason") === "idle";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -107,6 +109,11 @@ export function LoginForm() {
       ) : null}
 
       <form onSubmit={onSubmit} className="flex flex-col gap-4">
+        {idleLogout && !error ? (
+          <p className="text-sm" style={{ color: "var(--warn)", fontFamily: "var(--font-body)" }}>
+            Signed out after 30 minutes of inactivity. Sign in again to continue.
+          </p>
+        ) : null}
         <label className="flex flex-col gap-1.5 text-sm" style={{ fontFamily: "var(--font-body)" }}>
           <span style={{ color: "var(--ink-muted)" }}>Email</span>
           <input

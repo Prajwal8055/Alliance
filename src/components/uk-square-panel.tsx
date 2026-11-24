@@ -1021,7 +1021,7 @@ export function UkSquarePanel({
               Add booking
             </button>
           ) : null}
-          {isBoss ? (
+          {canAdd || isBoss ? (
             <button
               type="button"
               onClick={() => {
@@ -1470,49 +1470,82 @@ export function UkSquarePanel({
         />
       ) : null}
 
-      {showAdvance && isBoss ? (
+      {showAdvance && (canAdd || isBoss) ? (
         <UkSquareAdvanceModal
           bspTotal={sheetTotals.bsp}
           advances={advances}
           busy={busy}
+          readOnly={!isBoss}
           onClose={() => setShowAdvance(false)}
-          onSave={async (input) => {
-            setBusy(true);
-            try {
-              const { error } = await supabase.rpc(
-                "post_uk_square_global_advance",
-                {
-                  p_destination: input.destination,
-                  p_entry_date: input.entryDate,
-                  p_amount: input.amount,
-                  p_note: input.remarks,
-                },
-              );
-              if (error) throw new Error(error.message);
-              await loadBookings();
-              setShowAdvance(false);
-            } finally {
-              setBusy(false);
-            }
-          }}
-          onDelete={async (id) => {
-            if (!window.confirm("Delete this advance?")) return;
-            setBusy(true);
-            try {
-              const { error } = await supabase
-                .from("uk_square_advances")
-                .delete()
-                .eq("id", id);
-              if (error) throw new Error(error.message);
-              await loadBookings();
-            } catch (e) {
-              window.alert(
-                e instanceof Error ? e.message : "Could not delete advance.",
-              );
-            } finally {
-              setBusy(false);
-            }
-          }}
+          onSave={
+            isBoss
+              ? async (input) => {
+                  setBusy(true);
+                  try {
+                    const { error } = await supabase.rpc(
+                      "post_uk_square_global_advance",
+                      {
+                        p_destination: input.destination,
+                        p_entry_date: input.entryDate,
+                        p_amount: input.amount,
+                        p_note: input.remarks,
+                      },
+                    );
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                    setShowAdvance(false);
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+          onUpdate={
+            isBoss
+              ? async (input) => {
+                  setBusy(true);
+                  try {
+                    const { error } = await supabase
+                      .from("uk_square_advances")
+                      .update({
+                        destination: input.destination,
+                        entry_date: input.entryDate,
+                        amount: input.amount,
+                        note: input.remarks,
+                      })
+                      .eq("id", input.id);
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+          onDelete={
+            isBoss
+              ? async (id) => {
+                  if (!window.confirm("Delete this advance?")) return;
+                  setBusy(true);
+                  try {
+                    const { error } = await supabase
+                      .from("uk_square_advances")
+                      .delete()
+                      .eq("id", id);
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error
+                        ? e.message
+                        : "Could not delete advance.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
         />
       ) : null}
     </section>

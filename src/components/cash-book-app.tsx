@@ -21,6 +21,7 @@ import {
   localMinutesNow,
   todayBookDate,
 } from "@/lib/dates";
+import { useIdleLogout } from "@/hooks/use-idle-logout";
 import { createClient } from "@/lib/supabase/client";
 import type {
   Advance,
@@ -82,6 +83,7 @@ export function CashBookApp({
 }: Props) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  useIdleLogout(true);
   const [bookDate, setBookDate] = useState(() => todayBookDate());
   const [day, setDay] = useState(initialDay);
   const [receipts, setReceipts] = useState(initialReceipts);

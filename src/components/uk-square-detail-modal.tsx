@@ -402,7 +402,7 @@ export function UkSquareDetailModal({
             ← Back to UK Square
           </button>
           <p
-            className="text-xs uppercase tracking-[0.16em]"
+            className="text-base font-semibold uppercase tracking-[0.14em]"
             style={{ color: "var(--accent)" }}
           >
             Site {booking.siteNo || "—"}
