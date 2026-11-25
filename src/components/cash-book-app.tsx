@@ -21,7 +21,7 @@ import {
   localMinutesNow,
   todayBookDate,
 } from "@/lib/dates";
-import { useIdleLogout } from "@/hooks/use-idle-logout";
+import { clearSessionActivity, useIdleLogout } from "@/hooks/use-idle-logout";
 import { createClient } from "@/lib/supabase/client";
 import type {
   Advance,
@@ -668,6 +668,7 @@ export function CashBookApp({
   }
 
   async function signOut() {
+    clearSessionActivity();
     await supabase.auth.signOut();
     router.replace("/login");
     router.refresh();

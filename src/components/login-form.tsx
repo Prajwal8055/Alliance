@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { markSessionActivity } from "@/hooks/use-idle-logout";
 
 const MAX_ATTEMPTS = 5;
 
@@ -64,6 +65,8 @@ export function LoginForm() {
       }
 
       // Only leave the login form after a confirmed success.
+      // Reset idle clock so a previous session's stamp cannot immediately log them out.
+      markSessionActivity();
       setEntering(true);
       setRemaining(null);
       setLocked(false);
@@ -162,12 +165,13 @@ export function LoginForm() {
                   : `${remaining} attempt${remaining === 1 ? "" : "s"} left before a 1 hour lock.`}
               </p>
             ) : null}
+            {!locked ? (
+              <p className="text-xs" style={{ color: "var(--ink-muted)" }}>
+                {MAX_ATTEMPTS} wrong passwords locks sign-in for 1 hour.
+              </p>
+            ) : null}
           </div>
-        ) : (
-          <p className="text-xs" style={{ color: "var(--ink-muted)", fontFamily: "var(--font-body)" }}>
-            {MAX_ATTEMPTS} wrong passwords locks sign-in for 1 hour.
-          </p>
-        )}
+        ) : null}
         <button
           type="submit"
           disabled={busy || entering || locked}

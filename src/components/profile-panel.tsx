@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { clearSessionActivity } from "@/hooks/use-idle-logout";
 import {
   getPasswordRequirements,
   validatePassword,
@@ -304,6 +305,7 @@ export function ProfilePanel({ profile, onProfileUpdated, onDataWiped }: Props) 
       setMessage("Password updated — sign in again with the new password");
 
       const supabase = createClient();
+      clearSessionActivity();
       await supabase.auth.signOut();
       router.replace("/login");
       router.refresh();

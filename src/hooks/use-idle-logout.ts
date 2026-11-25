@@ -11,8 +11,10 @@ const LAST_ACTIVITY_KEY = "cashbook-last-activity";
 const ACTIVITY_EVENTS = [
   "mousedown",
   "mousemove",
+  "pointerdown",
   "keydown",
   "scroll",
+  "wheel",
   "touchstart",
   "click",
 ] as const;
@@ -33,9 +35,23 @@ function writeLastActivity(ts: number) {
   }
 }
 
+/** Call after a successful sign-in so a prior idle stamp cannot kick the new session out. */
+export function markSessionActivity(ts = Date.now()) {
+  writeLastActivity(ts);
+}
+
+/** Call on every sign-out (idle or manual) so the next login starts clean. */
+export function clearSessionActivity() {
+  try {
+    localStorage.removeItem(LAST_ACTIVITY_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Signs the user out after {@link IDLE_LOGOUT_MS} of no activity.
- * Applies to every authenticated session that mounts this hook.
+ * Activity in any tab resets the timer; active users stay signed in.
  */
 export function useIdleLogout(enabled = true) {
   const router = useRouter();
@@ -55,6 +71,7 @@ export function useIdleLogout(enabled = true) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
+      clearSessionActivity();
       try {
         await supabase.auth.signOut();
       } finally {
@@ -70,7 +87,15 @@ export function useIdleLogout(enabled = true) {
         void logout();
         return;
       }
-      timerRef.current = setTimeout(() => void logout(), remaining);
+      timerRef.current = setTimeout(() => {
+        // Re-check storage — another tab may have recorded activity.
+        const last = readLastActivity();
+        if (last && Date.now() - last < IDLE_LOGOUT_MS) {
+          schedule(last);
+          return;
+        }
+        void logout();
+      }, remaining);
     }
 
     function noteActivity() {
@@ -92,6 +117,18 @@ export function useIdleLogout(enabled = true) {
       noteActivity();
     }
 
+    function onStorage(e: StorageEvent) {
+      if (e.key !== LAST_ACTIVITY_KEY || !e.newValue) return;
+      const ts = Number(e.newValue) || 0;
+      if (!ts) return;
+      if (Date.now() - ts >= IDLE_LOGOUT_MS) {
+        void logout();
+        return;
+      }
+      lastResetRef.current = Date.now();
+      schedule(ts);
+    }
+
     const last = readLastActivity();
     if (last && Date.now() - last >= IDLE_LOGOUT_MS) {
       void logout();
@@ -107,6 +144,7 @@ export function useIdleLogout(enabled = true) {
       window.addEventListener(ev, noteActivity, { passive: true });
     }
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("storage", onStorage);
 
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -114,6 +152,7 @@ export function useIdleLogout(enabled = true) {
         window.removeEventListener(ev, noteActivity);
       }
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("storage", onStorage);
     };
   }, [enabled, router]);
 }
