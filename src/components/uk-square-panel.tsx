@@ -10,16 +10,22 @@ import { UkSquareDetailModal } from "@/components/uk-square-detail-modal";
 import { createClient } from "@/lib/supabase/client";
 import {
   UK_SQUARE_BOOKINGS,
-  UK_SQUARE_SUBTITLE,
   UK_SQUARE_TITLE,
   type UkSquareBooking,
 } from "@/lib/uk-square-data";
+import { UK_SQUARE_AGREEMENT_SEED } from "@/lib/uk-square-agreement-seed";
 import {
   dobToIsoDate,
-  isAgreementReady,
   isTotalCashUnallocated,
   type UkSquareAgreementStatus,
 } from "@/lib/uk-square-payments";
+
+type AgreementMeta = {
+  status: UkSquareAgreementStatus;
+  registeredOn: string | null;
+  agreementDate: string | null;
+  kathaReceived: boolean;
+};
 
 type Props = {
   onBack: () => void;
@@ -209,9 +215,9 @@ export function UkSquarePanel({
   /** Sums from dated payment lines, keyed by booking sl_no. */
   const [paymentSums, setPaymentSums] = useState<Map<number, PaySum>>(new Map());
   const [advances, setAdvances] = useState<UkSquareAdvanceRow[]>([]);
-  const [agreements, setAgreements] = useState<
-    Map<number, UkSquareAgreementStatus>
-  >(new Map());
+  const [agreements, setAgreements] = useState<Map<number, AgreementMeta>>(
+    new Map(),
+  );
   const [hiddenSlNos, setHiddenSlNos] = useState<Set<number>>(new Set());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -237,12 +243,14 @@ export function UkSquarePanel({
         .select("booking_sl_no, category, amount, status"),
       supabase
         .from("uk_square_advances")
-        .select("id, destination, entry_date, amount, note")
+        .select("id, destination, entry_date, amount, note, entry_kind")
         .eq("status", "approved")
         .order("entry_date", { ascending: false }),
       supabase
         .from("uk_square_agreements")
-        .select("booking_sl_no, status"),
+        .select(
+          "booking_sl_no, status, registered_on, agreement_date, katha_received, site_no",
+        ),
     ]);
 
     if (bookingsRes.error) {
@@ -319,6 +327,7 @@ export function UkSquarePanel({
             entry_date: string;
             amount: number;
             note: string | null;
+            entry_kind: "advance" | "refund" | null;
           }[]
         ).map((a) => ({
           id: a.id,
@@ -326,6 +335,7 @@ export function UkSquarePanel({
           entryDate: a.entry_date,
           amount: Number(a.amount) || 0,
           note: a.note ?? "",
+          entryKind: a.entry_kind === "refund" ? "refund" : "advance",
         })),
       );
     } else {
@@ -333,14 +343,44 @@ export function UkSquarePanel({
     }
 
     if (!agreeRes.error && agreeRes.data) {
-      const map = new Map<number, UkSquareAgreementStatus>();
+      const map = new Map<number, AgreementMeta>();
       for (const row of agreeRes.data as {
         booking_sl_no: number;
         status: string;
+        registered_on: string | null;
+        agreement_date: string | null;
+        katha_received: boolean | null;
+        site_no: string | null;
       }[]) {
-        if (row.status === "pending" || row.status === "approved") {
-          map.set(row.booking_sl_no, row.status);
+        const status = row.status as UkSquareAgreementStatus;
+        if (
+          status === "pending" ||
+          status === "approved" ||
+          status === "not_done" ||
+          status === "cancelled"
+        ) {
+          map.set(row.booking_sl_no, {
+            status,
+            registeredOn: row.registered_on,
+            agreementDate: row.agreement_date,
+            kathaReceived: Boolean(row.katha_received),
+          });
         }
+      }
+      // Fallback: planned date / Katha from Excel seed when DB row missing.
+      for (const booking of [
+        ...UK_SQUARE_BOOKINGS,
+        ...(((bookingsRes.data ?? []) as DbRow[]).map(dbToBooking) as BookingRow[]),
+      ]) {
+        if (map.has(booking.slNo)) continue;
+        const seed = UK_SQUARE_AGREEMENT_SEED[booking.siteNo];
+        if (!seed) continue;
+        map.set(booking.slNo, {
+          status: "not_done",
+          registeredOn: null,
+          agreementDate: seed.agreementDate,
+          kathaReceived: seed.kathaReceived,
+        });
       }
       setAgreements(map);
     } else {
@@ -386,7 +426,8 @@ export function UkSquarePanel({
       const dKantha = pay?.hasKanthaCash ? pay.kanthaCash || null : row.dKantha;
       const bsp = pay?.hasBsp ? pay.bsp || null : row.bsp;
       const allocated = (dKantha ?? 0) + (bsp ?? 0);
-      // Total Cash = D KANTHA Cash + BSP. Never fold orphaned total_cash lines in.
+      // Total Cash = D KANTHA Cash + BSP when allocated; otherwise show orphaned
+      // total_cash payment lines / seed so the sheet matches the site detail head.
       let others: number | null;
       if (pay?.hasKanthaCash || pay?.hasBsp) {
         others = allocated || null;
@@ -395,6 +436,8 @@ export function UkSquarePanel({
         !isTotalCashUnallocated(row.others, dKantha, bsp)
       ) {
         others = allocated || null;
+      } else if (pay?.hasCash) {
+        others = pay.cash || null;
       } else {
         others = row.others;
       }
@@ -512,8 +555,9 @@ export function UkSquarePanel({
     let kantha = 0;
     let kanthaCash = 0;
     for (const a of advances) {
-      if (a.destination === "d_kantha") kantha += a.amount;
-      else kanthaCash += a.amount;
+      const signed = a.entryKind === "refund" ? -a.amount : a.amount;
+      if (a.destination === "d_kantha") kantha += signed;
+      else kanthaCash += signed;
     }
     return { kantha, kanthaCash, all: kantha + kanthaCash };
   }, [advances]);
@@ -540,26 +584,32 @@ export function UkSquarePanel({
     [rows],
   );
 
-  const agreementReadyCount = useMemo(
-    () =>
-      allBookings.filter((r) => {
-        if (r.status === "pending") return false;
-        if (agreements.get(r.slNo) === "approved") return false;
-        if (agreements.get(r.slNo) === "pending") return false;
-        return isAgreementReady(r.others, r.mrDKantha);
-      }).length,
-    [allBookings, agreements],
-  );
-
   const agreementDoneCount = useMemo(
     () =>
-      [...agreements.values()].filter((s) => s === "approved").length,
+      [...agreements.values()].filter((s) => s.status === "approved").length,
     [agreements],
   );
 
   const agreementPendingCount = useMemo(
     () =>
-      [...agreements.values()].filter((s) => s === "pending").length,
+      [...agreements.values()].filter((s) => s.status === "pending").length,
+    [agreements],
+  );
+
+  const agreementNotDoneCount = useMemo(
+    () =>
+      [...agreements.values()].filter((s) => s.status === "not_done").length,
+    [agreements],
+  );
+
+  const agreementCancelledCount = useMemo(
+    () =>
+      [...agreements.values()].filter((s) => s.status === "cancelled").length,
+    [agreements],
+  );
+
+  const kathaReceivedCount = useMemo(
+    () => [...agreements.values()].filter((s) => s.kathaReceived).length,
     [agreements],
   );
 
@@ -742,8 +792,12 @@ export function UkSquarePanel({
           canAdd={isBoss}
           canDelete={canDelete}
           isBoss={isBoss}
-          canMarkAgreement={canAdd || isBoss}
-          agreementStatus={agreements.get(detail.slNo) ?? null}
+          agreementStatus={agreements.get(detail.slNo)?.status ?? null}
+          agreementRegisteredOn={
+            agreements.get(detail.slNo)?.registeredOn ?? null
+          }
+          agreementDate={agreements.get(detail.slNo)?.agreementDate ?? null}
+          kathaReceived={agreements.get(detail.slNo)?.kathaReceived ?? false}
           onClose={() => setDetail(null)}
           onPaymentsChanged={() => loadBookings()}
           onApproveBooking={
@@ -751,54 +805,137 @@ export function UkSquarePanel({
               ? () => handleApproveBooking(detail)
               : undefined
           }
-          onMarkAgreement={async () => {
-            if (!window.confirm(
-              isBoss
-                ? `Mark agreement done for Site ${detail.siteNo || detail.slNo}?`
-                : `Mark agreement for Site ${detail.siteNo || detail.slNo}? Boss must approve.`,
-            )) {
-              return;
-            }
-            setBusy(true);
-            try {
-              const { error } = await supabase.rpc("mark_uk_square_agreement", {
-                p_booking_sl_no: detail.slNo,
-                p_site_no: detail.siteNo,
-              });
-              if (error) throw new Error(error.message);
-              await loadBookings();
-            } catch (e) {
-              window.alert(
-                e instanceof Error ? e.message : "Could not mark agreement.",
-              );
-            } finally {
-              setBusy(false);
-            }
-          }}
-          onApproveAgreement={async () => {
-            if (
-              !window.confirm(
-                `Approve agreement for Site ${detail.siteNo || detail.slNo}?`,
-              )
-            ) {
-              return;
-            }
-            setBusy(true);
-            try {
-              const { error } = await supabase.rpc(
-                "approve_uk_square_agreement",
-                { p_booking_sl_no: detail.slNo },
-              );
-              if (error) throw new Error(error.message);
-              await loadBookings();
-            } catch (e) {
-              window.alert(
-                e instanceof Error ? e.message : "Could not approve agreement.",
-              );
-            } finally {
-              setBusy(false);
-            }
-          }}
+          onApproveAgreement={
+            isBoss
+              ? async (registeredOn) => {
+                  const bookingDob = dobToIsoDate(detail.dob || "");
+                  if (!bookingDob) {
+                    window.alert("This site needs a valid booking date first.");
+                    return;
+                  }
+                  setBusy(true);
+                  try {
+                    const { error } = await supabase.rpc(
+                      "approve_uk_square_agreement",
+                      {
+                        p_booking_sl_no: detail.slNo,
+                        p_site_no: detail.siteNo,
+                        p_registered_on: registeredOn,
+                        p_booking_dob: bookingDob,
+                      },
+                    );
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error
+                        ? e.message
+                        : "Could not mark agreement done.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+          onSetAgreementNotDone={
+            isBoss
+              ? async () => {
+                  if (
+                    !window.confirm(
+                      `Mark Site ${detail.siteNo || detail.slNo} as Agreement not done?`,
+                    )
+                  ) {
+                    return;
+                  }
+                  setBusy(true);
+                  try {
+                    const { error } = await supabase.rpc(
+                      "set_uk_square_agreement_not_done",
+                      {
+                        p_booking_sl_no: detail.slNo,
+                        p_site_no: detail.siteNo,
+                      },
+                    );
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error
+                        ? e.message
+                        : "Could not set agreement not done.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+          onCancelForReplacement={
+            isBoss
+              ? async () => {
+                  if (
+                    !window.confirm(
+                      `Cancel Site ${detail.siteNo || detail.slNo} for replacement?\n\nYou will enter a new site number, price, and sqft.`,
+                    )
+                  ) {
+                    return;
+                  }
+                  setBusy(true);
+                  try {
+                    const { error } = await supabase.rpc(
+                      "cancel_uk_square_agreement_for_replacement",
+                      {
+                        p_booking_sl_no: detail.slNo,
+                        p_site_no: detail.siteNo,
+                        p_replaced_site_no: detail.siteNo,
+                      },
+                    );
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                    setEditing(detail);
+                    setDetail(null);
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error
+                        ? e.message
+                        : "Could not cancel for replacement.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+          onSetKathaReceived={
+            isBoss
+              ? async (received) => {
+                  setBusy(true);
+                  try {
+                    const { error } = await supabase.rpc(
+                      "set_uk_square_katha_received",
+                      {
+                        p_booking_sl_no: detail.slNo,
+                        p_received: received,
+                        p_site_no: detail.siteNo,
+                        p_agreement_date:
+                          agreements.get(detail.slNo)?.agreementDate ?? null,
+                      },
+                    );
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error
+                        ? e.message
+                        : "Could not update Katha received.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
         />
         {editing ? (
           <UkSquareAddModal
@@ -814,444 +951,546 @@ export function UkSquarePanel({
     );
   }
 
+  const toolBtnClass =
+    "inline-flex h-11 min-w-11 items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-semibold transition-[background-color,border-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50";
+  const primaryBtnClass =
+    "inline-flex h-11 items-center justify-center rounded-lg px-4 text-sm font-semibold text-white transition-[background-color,opacity] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50";
+  const metricCardClass = "rounded-xl border px-3.5 py-3 text-left";
+
   return (
-    <section className="space-y-4" style={{ fontFamily: "var(--font-body)" }}>
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <section className="space-y-5" style={{ fontFamily: "var(--font-body)" }}>
+      <header className="space-y-4">
         <div>
           <button
             type="button"
             onClick={onBack}
-            className="mb-2 text-sm font-semibold"
+            className="mb-3 inline-flex items-center gap-1 text-sm font-medium transition-colors hover:opacity-80"
             style={{ color: "var(--accent)" }}
           >
             ← Back to Cash Book
           </button>
-          <h2
-            className="text-3xl font-semibold tracking-tight"
-            style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
-          >
-            {UK_SQUARE_TITLE}
-          </h2>
-          <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
-            {UK_SQUARE_SUBTITLE} · one entry per site — click a row for cash &amp; bank detail
-          </p>
-          {pendingCount > 0 ? (
-            <p className="mt-1 text-sm font-medium" style={{ color: "var(--warn)" }}>
-              {pendingCount} booking{pendingCount === 1 ? "" : "s"} awaiting Boss approval
-            </p>
-          ) : null}
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-0">
+              <h2
+                className="text-[1.75rem] font-semibold leading-tight tracking-tight sm:text-3xl"
+                style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
+              >
+                {UK_SQUARE_TITLE}
+              </h2>
+              <p className="mt-1 text-sm tabular-nums" style={{ color: "var(--ink-muted)" }}>
+                {`${rows.length} site${rows.length === 1 ? "" : "s"}${
+                  filtersActive || query.trim() ? " shown" : ""
+                }${
+                  pendingCount > 0
+                    ? ` · ${pendingCount} awaiting Boss approval`
+                    : ""
+                }`}
+              </p>
+            </div>
+          </div>
           {loadError ? (
-            <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>
+            <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
               Could not load saved bookings: {loadError}
             </p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-            Search bookings
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Client, site, realtor…"
-              className="min-w-[16rem] rounded-lg border px-3 py-2 text-sm"
-              style={{ borderColor: "var(--line)", background: "#fff", color: "var(--ink)" }}
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => setShowTotals((v) => !v)}
-            className="inline-flex items-center gap-2 rounded-md border px-3 py-2.5 text-sm font-semibold"
-            style={{
-              borderColor: showTotals ? "var(--accent)" : "var(--line)",
-              background: showTotals ? "var(--accent-soft)" : "#fff",
-              color: "var(--ink)",
-            }}
-            aria-pressed={showTotals}
-            title={showTotals ? "Hide totals" : "Show totals"}
-          >
-            {showTotals ? (
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <label className="relative min-w-[min(100%,16rem)] flex-1 max-w-md">
+              <span className="sr-only">Search bookings</span>
+              <span
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                style={{ color: "var(--ink-muted)" }}
                 aria-hidden="true"
               >
-                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
-                <line x1="1" y1="1" x2="23" y2="23" />
-              </svg>
-            ) : (
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
-            )}
-            <span className="sr-only">{showTotals ? "Hide totals" : "Show totals"}</span>
-          </button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setFiltersOpen((o) => !o)}
-              className="rounded-md border px-4 py-2.5 text-sm font-semibold"
-              style={{
-                borderColor: filtersActive ? "var(--accent)" : "var(--line)",
-                background: filtersActive ? "var(--accent-soft)" : "#fff",
-                color: "var(--ink)",
-              }}
-              aria-expanded={filtersOpen}
-            >
-              Filters{filtersActive ? " · on" : ""}
-            </button>
-            {filtersOpen ? (
-              <div
-                className="absolute right-0 z-30 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-2xl border p-4 shadow-[var(--shadow)]"
-                style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-semibold">Filter bookings</p>
-                  <button
-                    type="button"
-                    onClick={() => setFiltersOpen(false)}
-                    className="text-xs font-semibold"
-                    style={{ color: "var(--ink-muted)" }}
-                  >
-                    Close
-                  </button>
-                </div>
-                <div className="mt-3 flex flex-col gap-3">
-                  <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                    Facing
-                    <select
-                      value={facingFilter}
-                      onChange={(e) => setFacingFilter(e.target.value)}
-                      className="rounded-md border px-3 py-2 text-sm"
-                      style={{ borderColor: "var(--line)", background: "#fff", color: "var(--ink)" }}
-                    >
-                      <option value="">All facings</option>
-                      {facingOptions.map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                    Realtor
-                    <select
-                      value={realtorFilter}
-                      onChange={(e) => setRealtorFilter(e.target.value)}
-                      className="rounded-md border px-3 py-2 text-sm"
-                      style={{ borderColor: "var(--line)", background: "#fff", color: "var(--ink)" }}
-                    >
-                      <option value="">All realtors</option>
-                      {realtorOptions.map((r) => (
-                        <option key={r} value={r}>
-                          {r}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                    Site
-                    <select
-                      value={siteFilter}
-                      onChange={(e) => setSiteFilter(e.target.value)}
-                      className="rounded-md border px-3 py-2 text-sm"
-                      style={{ borderColor: "var(--line)", background: "#fff", color: "var(--ink)" }}
-                    >
-                      <option value="">All sites</option>
-                      {siteOptions.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={clearFilters}
-                    disabled={!filtersActive}
-                    className="rounded-md border px-3 py-2 text-sm font-semibold disabled:opacity-50"
-                    style={{ borderColor: "var(--line)", background: "#fff" }}
-                  >
-                    Clear
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFiltersOpen(false)}
-                    className="rounded-md px-3 py-2 text-sm font-semibold text-white"
-                    style={{ background: "var(--accent)" }}
-                  >
-                    Apply
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-          {canAdd ? (
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(null);
-                setShowAdvance(false);
-                setShowAdd(true);
-              }}
-              className="rounded-md px-4 py-2.5 text-sm font-semibold text-white"
-              style={{ background: "var(--accent)" }}
-            >
-              Add booking
-            </button>
-          ) : null}
-          {canAdd || isBoss ? (
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(null);
-                setShowAdd(false);
-                setShowAdvance(true);
-              }}
-              className="rounded-md border px-4 py-2.5 text-sm font-semibold"
-              style={{
-                borderColor: "var(--accent)",
-                background: "var(--accent-soft)",
-                color: "var(--accent)",
-              }}
-            >
-              Advance
-            </button>
-          ) : null}
-          <div
-            className="min-w-[12rem] rounded-md border px-3 py-2"
-            style={{
-              borderColor: "var(--line)",
-              background: "var(--bg-deep)",
-              color: "var(--ink)",
-            }}
-            title={`Agreement done ${agreementDoneCount} of ${agreementSiteTotal} sites. Ready ${agreementReadyCount}${agreementPendingCount > 0 ? ` · Pending ${agreementPendingCount}` : ""}`}
-          >
-            <div className="flex items-baseline justify-between gap-3 text-xs font-semibold">
-              <span>Agreement done</span>
-              <span className="tabular-nums">
-                {agreementDoneCount}/{agreementSiteTotal}
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3-3" />
+                </svg>
               </span>
-            </div>
-            <div
-              className="mt-1.5 h-2 overflow-hidden rounded-full"
-              style={{ background: "var(--line)" }}
-              role="progressbar"
-              aria-valuenow={agreementDoneCount}
-              aria-valuemin={0}
-              aria-valuemax={agreementSiteTotal}
-              aria-label="Agreement done progress"
-            >
-              <div
-                className="h-full rounded-full transition-[width]"
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Client, site, realtor…"
+                className="h-11 w-full rounded-lg border py-2 pl-9 pr-3 text-sm"
                 style={{
-                  width: `${agreementProgressPct}%`,
-                  background: "var(--accent)",
+                  borderColor: "var(--line)",
+                  background: "var(--panel)",
+                  color: "var(--ink)",
                 }}
               />
+            </label>
+            <button
+              type="button"
+              onClick={() => setShowTotals((v) => !v)}
+              className={toolBtnClass}
+              style={{
+                borderColor: showTotals ? "var(--accent)" : "var(--line)",
+                background: showTotals ? "var(--accent-soft)" : "var(--panel)",
+                color: "var(--ink)",
+              }}
+              aria-pressed={showTotals}
+              title={showTotals ? "Hide totals" : "Show totals"}
+            >
+              {showTotals ? (
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                  <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                  <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                  <line x1="1" y1="1" x2="23" y2="23" />
+                </svg>
+              ) : (
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              )}
+              <span className="sr-only">{showTotals ? "Hide totals" : "Show totals"}</span>
+            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((o) => !o)}
+                className={toolBtnClass}
+                style={{
+                  borderColor: filtersActive || filtersOpen ? "var(--accent)" : "var(--line)",
+                  background:
+                    filtersActive || filtersOpen ? "var(--accent-soft)" : "var(--panel)",
+                  color: "var(--ink)",
+                }}
+                aria-expanded={filtersOpen}
+              >
+                Filters{filtersActive ? " · on" : ""}
+              </button>
+              {filtersOpen ? (
+                <div
+                  className="absolute left-0 z-30 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-xl border p-4 shadow-[var(--shadow)] sm:left-auto sm:right-0"
+                  style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-semibold">Filter bookings</p>
+                    <button
+                      type="button"
+                      onClick={() => setFiltersOpen(false)}
+                      className="text-xs font-semibold"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <div className="mt-3 flex flex-col gap-3">
+                    <label
+                      className="flex flex-col gap-1.5 text-xs font-medium"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      Facing
+                      <select
+                        value={facingFilter}
+                        onChange={(e) => setFacingFilter(e.target.value)}
+                        className="h-10 rounded-lg border px-3 text-sm"
+                        style={{
+                          borderColor: "var(--line)",
+                          background: "#fff",
+                          color: "var(--ink)",
+                        }}
+                      >
+                        <option value="">All facings</option>
+                        {facingOptions.map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label
+                      className="flex flex-col gap-1.5 text-xs font-medium"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      Realtor
+                      <select
+                        value={realtorFilter}
+                        onChange={(e) => setRealtorFilter(e.target.value)}
+                        className="h-10 rounded-lg border px-3 text-sm"
+                        style={{
+                          borderColor: "var(--line)",
+                          background: "#fff",
+                          color: "var(--ink)",
+                        }}
+                      >
+                        <option value="">All realtors</option>
+                        {realtorOptions.map((r) => (
+                          <option key={r} value={r}>
+                            {r}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label
+                      className="flex flex-col gap-1.5 text-xs font-medium"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      Site
+                      <select
+                        value={siteFilter}
+                        onChange={(e) => setSiteFilter(e.target.value)}
+                        className="h-10 rounded-lg border px-3 text-sm"
+                        style={{
+                          borderColor: "var(--line)",
+                          background: "#fff",
+                          color: "var(--ink)",
+                        }}
+                      >
+                        <option value="">All sites</option>
+                        {siteOptions.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      disabled={!filtersActive}
+                      className="h-10 rounded-lg border px-3 text-sm font-semibold disabled:opacity-50"
+                      style={{ borderColor: "var(--line)", background: "#fff" }}
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFiltersOpen(false)}
+                      className="h-10 rounded-lg px-3 text-sm font-semibold text-white"
+                      style={{ background: "var(--accent)" }}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
-            <p className="mt-1 text-[11px] tabular-nums" style={{ color: "var(--ink-muted)" }}>
-              Ready {agreementReadyCount}
-              {agreementPendingCount > 0
-                ? ` · Pending ${agreementPendingCount}`
-                : ""}
-            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canAdd ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(null);
+                  setShowAdvance(false);
+                  setShowAdd(true);
+                }}
+                className={primaryBtnClass}
+                style={{ background: "var(--accent)" }}
+              >
+                Add booking
+              </button>
+            ) : null}
+            {canAdd || isBoss ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(null);
+                  setShowAdd(false);
+                  setShowAdvance(true);
+                }}
+                className={toolBtnClass}
+                style={{
+                  borderColor: "var(--accent)",
+                  background: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                Advance
+              </button>
+            ) : null}
           </div>
         </div>
-      </div>
+
+        <div
+          className="flex flex-col gap-2 rounded-xl border px-3.5 py-3 sm:flex-row sm:items-center sm:gap-4"
+          style={{
+            borderColor: "var(--line)",
+            background: "var(--panel)",
+            color: "var(--ink)",
+          }}
+          title={`Agreement done ${agreementDoneCount} of ${agreementSiteTotal} sites. Not done ${agreementNotDoneCount}${agreementCancelledCount > 0 ? ` · Cancelled ${agreementCancelledCount}` : ""}${agreementPendingCount > 0 ? ` · Pending ${agreementPendingCount}` : ""} · Katha received ${kathaReceivedCount}`}
+        >
+          <div className="flex min-w-[9rem] items-baseline justify-between gap-3 sm:justify-start sm:gap-2">
+            <span className="text-xs font-semibold" style={{ color: "var(--ink-muted)" }}>
+              Agreement
+            </span>
+            <span className="text-sm font-semibold tabular-nums">
+              {agreementDoneCount}
+              <span style={{ color: "var(--ink-muted)" }}>/{agreementSiteTotal}</span>
+            </span>
+          </div>
+          <div
+            className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full"
+            style={{ background: "var(--bg-deep)" }}
+            role="progressbar"
+            aria-valuenow={agreementDoneCount}
+            aria-valuemin={0}
+            aria-valuemax={agreementSiteTotal}
+            aria-label="Agreement done progress"
+          >
+            <div
+              className="h-full rounded-full transition-[width] duration-300"
+              style={{
+                width: `${agreementProgressPct}%`,
+                background: "var(--accent)",
+              }}
+            />
+          </div>
+          <p
+            className="shrink-0 text-xs tabular-nums sm:text-right"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            Not done {agreementNotDoneCount}
+            {agreementCancelledCount > 0 ? ` · Cancelled ${agreementCancelledCount}` : ""}
+            {agreementPendingCount > 0 ? ` · Pending ${agreementPendingCount}` : ""}
+            {` · Katha ${kathaReceivedCount}`}
+          </p>
+        </div>
+      </header>
 
       {unallocatedCashRows.length > 0 ? (
         <div
-          className="rounded-2xl border px-4 py-3"
+          className="flex gap-3 rounded-xl border px-4 py-3"
           style={{
-            borderColor: "var(--danger)",
-            background: "var(--warn-soft)",
-            color: "var(--danger)",
+            borderColor: "color-mix(in srgb, var(--danger) 35%, var(--line))",
+            background: "var(--danger-soft)",
+            color: "var(--ink)",
           }}
           role="alert"
         >
-          <p className="text-sm font-semibold">
-            Total Cash must sit in D KANTHA Cash and/or BSP Excess Cash — not in Total Cash alone.
-          </p>
-          <p className="mt-1 text-sm" style={{ color: "var(--ink)" }}>
-            {unallocatedCashRows.length} site
-            {unallocatedCashRows.length === 1 ? "" : "s"} need allocation:{" "}
-            {unallocatedCashRows
-              .slice(0, 8)
-              .map((r) => `Site ${r.siteNo || r.slNo}`)
-              .join(", ")}
-            {unallocatedCashRows.length > 8
-              ? ` · +${unallocatedCashRows.length - 8} more`
-              : ""}
-            . Open each site and post cash under D KANTHA Cash and/or BSP.
-          </p>
+          <span
+            className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
+            style={{ background: "var(--danger)" }}
+            aria-hidden="true"
+          >
+            !
+          </span>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold" style={{ color: "var(--danger)" }}>
+              {unallocatedCashRows.length} site
+              {unallocatedCashRows.length === 1 ? " needs" : "s need"} cash allocation
+            </p>
+            <p className="mt-0.5 text-sm" style={{ color: "var(--ink)" }}>
+              Total Cash must sit in D KANTHA Cash and/or BSP Excess Cash
+              {unallocatedCashRows.length > 0
+                ? ` — ${unallocatedCashRows
+                    .slice(0, 8)
+                    .map((r) => `Site ${r.siteNo || r.slNo}`)
+                    .join(", ")}`
+                : ""}
+              {unallocatedCashRows.length > 8
+                ? ` · +${unallocatedCashRows.length - 8} more`
+                : ""}
+              . Open each site to post the split.
+            </p>
+          </div>
         </div>
       ) : null}
 
       {showTotals ? (
-        <div className="grid gap-3 grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid gap-2.5 grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
           <div
-            className="rounded-2xl border p-4"
+            className={metricCardClass}
             style={{ borderColor: "var(--line)", background: "var(--panel)" }}
           >
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+            <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
               Sites
             </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
+            <p className="mt-1 text-xl font-semibold tabular-nums" style={{ fontFamily: "var(--font-display)" }}>
               {rows.length}
             </p>
           </div>
           <div
-            className="rounded-2xl border p-4"
+            className={metricCardClass}
             style={{ borderColor: "var(--line)", background: "var(--panel)" }}
           >
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+            <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
               To AS Booking
             </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
+            <p className="mt-1 text-xl font-semibold tabular-nums" style={{ fontFamily: "var(--font-display)" }}>
               {formatInr(totals.booking)}
             </p>
           </div>
           <button
             type="button"
             onClick={() => toggleAmountFilter("kantha")}
-            className="rounded-2xl border p-4 text-left transition"
+            className={`${metricCardClass} transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]`}
             style={{
               borderColor: amountFilter === "kantha" ? "var(--accent)" : "var(--line)",
               background: amountFilter === "kantha" ? "var(--accent-soft)" : "var(--panel)",
-              boxShadow: amountFilter === "kantha" ? "var(--shadow)" : undefined,
             }}
             aria-pressed={amountFilter === "kantha"}
             title="Show only rows with a Mr. D Kantha (W) amount"
           >
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+            <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
               Mr. D Kantha (W)
             </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
+            <p className="mt-1 text-xl font-semibold tabular-nums" style={{ fontFamily: "var(--font-display)" }}>
               {formatInr(totals.kantha)}
             </p>
             <p className="mt-1 text-[11px] font-medium" style={{ color: "var(--accent)" }}>
-              {amountFilter === "kantha" ? "Filter on · click to clear" : "Click to filter amounts"}
+              {amountFilter === "kantha" ? "Filter on · click to clear" : "Click to filter"}
             </p>
           </button>
           <div
-            className="rounded-2xl border p-4"
+            className={metricCardClass}
             style={{ borderColor: "var(--line)", background: "var(--panel)" }}
           >
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+            <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
               Total received
             </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
+            <p className="mt-1 text-xl font-semibold tabular-nums" style={{ fontFamily: "var(--font-display)" }}>
               {formatInr(totals.total)}
             </p>
           </div>
           <button
             type="button"
             onClick={() => toggleAmountFilter("kanthaCash")}
-            className="rounded-2xl border p-4 text-left transition"
+            className={`${metricCardClass} transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]`}
             style={{
               borderColor: amountFilter === "kanthaCash" ? "var(--accent)" : "var(--line)",
               background: amountFilter === "kanthaCash" ? "var(--accent-soft)" : "var(--panel)",
-              boxShadow: amountFilter === "kanthaCash" ? "var(--shadow)" : undefined,
             }}
             aria-pressed={amountFilter === "kanthaCash"}
             title="Show only rows with a D KANTHA Cash amount"
           >
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+            <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
               D KANTHA Cash
             </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
+            <p className="mt-1 text-xl font-semibold tabular-nums" style={{ fontFamily: "var(--font-display)" }}>
               {formatInr(totals.dKanthaCash)}
             </p>
             <p className="mt-1 text-[11px] font-medium" style={{ color: "var(--accent)" }}>
-              {amountFilter === "kanthaCash"
-                ? "Filter on · click to clear"
-                : "Click to filter amounts"}
+              {amountFilter === "kanthaCash" ? "Filter on · click to clear" : "Click to filter"}
             </p>
           </button>
           <button
             type="button"
             onClick={() => toggleAmountFilter("bsp")}
-            className="rounded-2xl border p-4 text-left transition"
+            className={`${metricCardClass} transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]`}
             style={{
               borderColor: amountFilter === "bsp" ? "var(--accent)" : "var(--line)",
               background: amountFilter === "bsp" ? "var(--accent-soft)" : "var(--panel)",
-              boxShadow: amountFilter === "bsp" ? "var(--shadow)" : undefined,
             }}
             aria-pressed={amountFilter === "bsp"}
             title="Show only rows with a BSP Excess Cash amount"
           >
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+            <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
               BSP Excess Cash
             </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
+            <p className="mt-1 text-xl font-semibold tabular-nums" style={{ fontFamily: "var(--font-display)" }}>
               {formatInr(totals.bsp)}
             </p>
             <p className="mt-1 text-[11px] font-medium" style={{ color: "var(--accent)" }}>
-              {amountFilter === "bsp" ? "Filter on · click to clear" : "Click to filter amounts"}
+              {amountFilter === "bsp" ? "Filter on · click to clear" : "Click to filter"}
             </p>
           </button>
         </div>
       ) : null}
 
       <div
-        className="overflow-hidden rounded-2xl border"
+        className="overflow-hidden rounded-xl border"
         style={{ borderColor: "var(--line)", background: "var(--panel)" }}
       >
         <div className="max-h-[70vh] overflow-auto">
           <table className="min-w-full text-left text-sm">
             <thead
-              className="sticky top-0 z-10"
-              style={{ background: "var(--bg-deep)", color: "var(--ink-muted)" }}
+              className="sticky top-0 z-10 border-b"
+              style={{
+                background: "color-mix(in srgb, var(--bg-deep) 92%, var(--panel))",
+                color: "var(--ink-muted)",
+                borderColor: "var(--line)",
+                backdropFilter: "blur(8px)",
+              }}
             >
               <tr>
-                <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Sl No.</th>
-                <th className="px-3 py-2.5 font-semibold whitespace-nowrap">DOB</th>
-                <th className="px-3 py-2.5 font-semibold">Client Name</th>
-                <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Site No.</th>
-                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">Price</th>
-                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">Sqft</th>
-                <th className="px-3 py-2.5 font-semibold">Facing</th>
-                <th className="px-3 py-2.5 font-semibold">Realtors</th>
-                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
+                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  Sl No.
+                </th>
+                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  DOB
+                </th>
+                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide">
+                  Client Name
+                </th>
+                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  Site No.
+                </th>
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  Price
+                </th>
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  Sqft
+                </th>
+                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide">
+                  Facing
+                </th>
+                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide">
+                  Realtors
+                </th>
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   To AS
                   <br />
                   Booking
                 </th>
-                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">Total Cash</th>
-                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  Total Cash
+                </th>
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Mr. D Kantha (W)
                 </th>
-                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">D KANTHA Cash</th>
-                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  D KANTHA Cash
+                </th>
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   BSP Excess Cash
                 </th>
-                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Total without AS
                 </th>
                 {showActions ? (
-                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Actions</th>
+                  <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                    Actions
+                  </th>
                 ) : null}
               </tr>
             </thead>
@@ -1260,17 +1499,38 @@ export function UkSquarePanel({
                 <tr>
                   <td
                     colSpan={showActions ? 15 : 14}
-                    className="px-3 py-8 text-center text-sm"
-                    style={{ color: "var(--ink-muted)" }}
+                    className="px-6 py-14 text-center"
                   >
-                    No bookings match your search or filters.
+                    <p className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+                      No bookings match
+                    </p>
+                    <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
+                      Try a different search, or clear filters to see all sites.
+                    </p>
+                    {filtersActive || query.trim() ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery("");
+                          clearFilters();
+                        }}
+                        className="mt-4 inline-flex h-10 items-center rounded-lg border px-3 text-sm font-semibold"
+                        style={{
+                          borderColor: "var(--line)",
+                          background: "var(--panel)",
+                          color: "var(--accent)",
+                        }}
+                      >
+                        Clear search and filters
+                      </button>
+                    ) : null}
                   </td>
                 </tr>
               ) : (
                 rows.map((row) => (
                   <tr
                     key={`site-${row.siteNo || "x"}-${row.slNo}`}
-                    className="border-t cursor-pointer transition hover:bg-[var(--accent-soft)]"
+                    className="border-t cursor-pointer transition-colors duration-150 hover:bg-[var(--accent-soft)]"
                     style={{ borderColor: "var(--line)" }}
                     onClick={() => {
                       setMenuSlNo(null);
@@ -1278,51 +1538,65 @@ export function UkSquarePanel({
                     }}
                     title="Click to view cash & bank detail"
                   >
-                    <td className="px-3 py-2.5 tabular-nums whitespace-nowrap">{row.slNo}</td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">{row.dob || "—"}</td>
-                    <td className="px-3 py-2.5 font-medium whitespace-pre-line">
+                    <td className="px-3 py-3 tabular-nums whitespace-nowrap">{row.slNo}</td>
+                    <td className="px-3 py-3 whitespace-nowrap" style={{ color: "var(--ink-muted)" }}>
+                      {row.dob || "—"}
+                    </td>
+                    <td className="px-3 py-3 font-medium whitespace-pre-line">
                       <span className="inline-flex flex-wrap items-center gap-2">
                         <span>{row.clientName}</span>
                         {row.status === "pending" ? (
                           <span
-                            className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                            style={{ color: "var(--warn)", background: "var(--bg-deep)" }}
+                            className="rounded px-1.5 py-0.5 text-[11px] font-semibold"
+                            style={{ color: "var(--warn)", background: "var(--warn-soft)" }}
                           >
                             Pending
                           </span>
                         ) : null}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap font-semibold">{row.siteNo || "—"}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3 whitespace-nowrap font-semibold">{row.siteNo || "—"}</td>
+                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
                       {row.price == null ? "—" : row.price}
                     </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
                       {row.sqft == null ? "—" : row.sqft}
                     </td>
-                    <td className="px-3 py-2.5">{row.facing || "—"}</td>
-                    <td className="px-3 py-2.5">{row.realtors || "—"}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3">{row.facing || "—"}</td>
+                    <td className="px-3 py-3">{row.realtors || "—"}</td>
+                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.toAsBooking)}
                     </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                    <td
+                      className="px-3 py-3 text-right tabular-nums whitespace-nowrap"
+                      style={
+                        isTotalCashUnallocated(row.others, row.dKantha, row.bsp)
+                          ? { color: "var(--danger)", fontWeight: 600 }
+                          : undefined
+                      }
+                      title={
+                        isTotalCashUnallocated(row.others, row.dKantha, row.bsp)
+                          ? "Total Cash must equal D KANTHA Cash + BSP Excess Cash"
+                          : undefined
+                      }
+                    >
                       {formatInr(row.others)}
                     </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.mrDKantha)}
                     </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.dKantha)}
                     </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.bsp)}
                     </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums font-medium whitespace-nowrap">
+                    <td className="px-3 py-3 text-right tabular-nums font-medium whitespace-nowrap">
                       {formatInr(row.total)}
                     </td>
                     {showActions ? (
                       <td
-                        className="relative px-3 py-2.5 whitespace-nowrap"
+                        className="relative px-3 py-3 whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div
@@ -1338,11 +1612,11 @@ export function UkSquarePanel({
                             onClick={() =>
                               setMenuSlNo((prev) => (prev === row.slNo ? null : row.slNo))
                             }
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-md border disabled:opacity-50"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors duration-150 disabled:opacity-50 hover:bg-[var(--bg-deep)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                             style={{
                               borderColor: "var(--line)",
-                              background: "#fff",
-                              color: "var(--ink)",
+                              background: "var(--panel)",
+                              color: "var(--ink-muted)",
                             }}
                           >
                             <svg
@@ -1474,6 +1748,7 @@ export function UkSquarePanel({
         <UkSquareAdvanceModal
           bspTotal={sheetTotals.bsp}
           advances={advances}
+          siteKanthaCashTotal={sheetTotals.dKanthaCash}
           busy={busy}
           readOnly={!isBoss}
           onClose={() => setShowAdvance(false)}
@@ -1489,6 +1764,7 @@ export function UkSquarePanel({
                         p_entry_date: input.entryDate,
                         p_amount: input.amount,
                         p_note: input.remarks,
+                        p_entry_kind: input.entryKind ?? "advance",
                       },
                     );
                     if (error) throw new Error(error.message);
@@ -1508,10 +1784,14 @@ export function UkSquarePanel({
                     const { error } = await supabase
                       .from("uk_square_advances")
                       .update({
-                        destination: input.destination,
+                        destination:
+                          input.entryKind === "refund"
+                            ? "d_kantha_cash"
+                            : input.destination,
                         entry_date: input.entryDate,
                         amount: input.amount,
                         note: input.remarks,
+                        entry_kind: input.entryKind ?? "advance",
                       })
                       .eq("id", input.id);
                     if (error) throw new Error(error.message);

@@ -24,7 +24,7 @@ type Props = {
   canExport?: boolean;
   /** When false, entry date is locked to the book date (non-Boss). */
   canChangeEntryDate?: boolean;
-  /** Boss-only: unlock UK Square after typing KD and holding Filters 3s. */
+  /** Secret: type KD in search, hold Filters 3s (no visible feedback until done). */
   onOpenUkSquare?: () => void;
   onApproveDay?: () => void;
   onUnlockDay?: () => void;
@@ -164,8 +164,6 @@ export function StatementPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tableSearch, setTableSearch] = useState("");
-  const [filterHoldProgress, setFilterHoldProgress] = useState(0);
-  const [filterHolding, setFilterHolding] = useState(false);
   const filterHoldStartRef = useRef<number | null>(null);
   const filterHoldFrameRef = useRef<number | null>(null);
   const filterHoldDoneRef = useRef(false);
@@ -215,16 +213,13 @@ export function StatementPanel({
       filterHoldFrameRef.current = null;
     }
     filterHoldStartRef.current = null;
-    setFilterHolding(false);
-    setFilterHoldProgress(0);
   }
 
   function tickFilterHold(now: number) {
     const start = filterHoldStartRef.current;
     if (start === null) return;
-    const progress = Math.min(1, (now - start) / FILTER_HOLD_MS);
-    setFilterHoldProgress(progress);
-    if (progress >= 1) {
+    // Silent hold — no UI until the full 3s completes.
+    if (now - start >= FILTER_HOLD_MS) {
       if (!filterHoldDoneRef.current) {
         filterHoldDoneRef.current = true;
         clearFilterHold();
@@ -237,24 +232,20 @@ export function StatementPanel({
   }
 
   function startFilterHold(e: React.PointerEvent<HTMLButtonElement>) {
-    const armed = tableSearch.trim().toUpperCase() === "KD" && Boolean(onOpenUkSquare);
+    const armed =
+      tableSearch.trim().toUpperCase() === "KD" && Boolean(onOpenUkSquare);
     if (!armed) return;
     e.preventDefault();
     filterHoldDoneRef.current = false;
     filterHoldStartRef.current = performance.now();
-    setFilterHolding(true);
-    setFilterHoldProgress(0);
     filterHoldFrameRef.current = requestAnimationFrame(tickFilterHold);
   }
 
   function endFilterHold() {
     if (filterHoldDoneRef.current) return;
-    // Only end a hold that actually started. Never clear search here —
-    // clearing belongs on Filters click. Pointer leave/cancel used to wipe
-    // the search box while the user was still typing.
-    if (filterHoldStartRef.current === null && !filterHolding) return;
+    // Only end a hold that actually started. Leave KD in search so they can retry.
+    if (filterHoldStartRef.current === null) return;
     clearFilterHold();
-    // Incomplete secret hold: leave KD in the search box so they can retry.
   }
 
   useEffect(() => {
@@ -1018,10 +1009,7 @@ export function StatementPanel({
               type="button"
               className="relative overflow-hidden rounded-lg border px-3 py-1.5 text-sm font-semibold select-none touch-none"
               style={{
-                borderColor:
-                  tableSearch.trim().toUpperCase() === "KD" && onOpenUkSquare
-                    ? "var(--accent)"
-                    : "var(--line)",
+                borderColor: "var(--line)",
                 color: "var(--ink-muted)",
               }}
               onPointerDown={startFilterHold}
@@ -1029,27 +1017,8 @@ export function StatementPanel({
               onPointerLeave={endFilterHold}
               onPointerCancel={endFilterHold}
               onContextMenu={(e) => e.preventDefault()}
-              title={
-                tableSearch.trim().toUpperCase() === "KD" && onOpenUkSquare
-                  ? "Hold 3s to open UK Square"
-                  : "Type KD in search, then hold Filters"
-              }
             >
-              {filterHolding ? (
-                <span
-                  className="absolute inset-y-0 left-0"
-                  style={{
-                    width: `${filterHoldProgress * 100}%`,
-                    background: "var(--accent-soft)",
-                  }}
-                  aria-hidden
-                />
-              ) : null}
-              <span className="relative z-10">
-                {filterHolding
-                  ? `Hold… ${Math.ceil((1 - filterHoldProgress) * 3)}s`
-                  : "Filters"}
-              </span>
+              Filters
             </button>
             {canExport ? (
               <button

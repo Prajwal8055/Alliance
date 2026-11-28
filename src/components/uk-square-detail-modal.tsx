@@ -4,13 +4,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { UkSquarePaymentModal } from "@/components/uk-square-payment-modal";
 import { createClient } from "@/lib/supabase/client";
 import type { UkSquareBooking } from "@/lib/uk-square-data";
+import { formatDisplayDate, todayBookDate } from "@/lib/dates";
 import {
+  AGREEMENT_LIFE_DAYS,
   UK_SQUARE_PAYMENT_CATEGORIES,
   categoryMeta,
   dobToIsoDate,
   formatEntryDate,
-  isAgreementReady,
+  getAgreementWindow,
   isTotalCashUnallocated,
+  isValidAgreementRegistrationDate,
   type UkSquareAgreementStatus,
   type UkSquarePaymentCategory,
   type UkSquarePaymentEntry,
@@ -21,15 +24,20 @@ type Props = {
   canAdd?: boolean;
   canDelete?: boolean;
   isBoss?: boolean;
-  /** Accounts or Boss may mark agreement when amounts are ready. */
-  canMarkAgreement?: boolean;
   agreementStatus?: UkSquareAgreementStatus | null;
+  agreementRegisteredOn?: string | null;
+  /** Planned agreement date — shown until registration is done. */
+  agreementDate?: string | null;
+  kathaReceived?: boolean;
   onClose: () => void;
   /** Called after payment totals change so the list can refresh. */
   onPaymentsChanged?: () => void | Promise<void>;
   onApproveBooking?: () => void | Promise<void>;
-  onMarkAgreement?: () => void | Promise<void>;
-  onApproveAgreement?: () => void | Promise<void>;
+  /** Boss marks Agreement done after registration — pass registered-on date. */
+  onApproveAgreement?: (registeredOn: string) => void | Promise<void>;
+  onSetAgreementNotDone?: () => void | Promise<void>;
+  onCancelForReplacement?: () => void | Promise<void>;
+  onSetKathaReceived?: (received: boolean) => void | Promise<void>;
 };
 
 type DbPay = {
@@ -83,18 +91,25 @@ export function UkSquareDetailModal({
   canAdd = false,
   canDelete = false,
   isBoss = false,
-  canMarkAgreement = false,
   agreementStatus = null,
+  agreementRegisteredOn = null,
+  agreementDate = null,
+  kathaReceived = false,
   onClose,
   onPaymentsChanged,
   onApproveBooking,
-  onMarkAgreement,
   onApproveAgreement,
+  onSetAgreementNotDone,
+  onCancelForReplacement,
+  onSetKathaReceived,
 }: Props) {
   const supabase = useMemo(() => createClient(), []);
   const [entries, setEntries] = useState<UkSquarePaymentEntry[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [registeredOn, setRegisteredOn] = useState(
+    () => agreementRegisteredOn || todayBookDate(),
+  );
   const [activeCategory, setActiveCategory] =
     useState<UkSquarePaymentCategory | null>(null);
   /** Avoid double-inserting seed when React Strict Mode remounts. */
@@ -203,18 +218,47 @@ export function UkSquareDetailModal({
 
   const cash = displayAmount("total_cash");
   const kantha = displayAmount("d_kantha");
+  const kanthaCash = displayAmount("d_kantha_cash");
   const totalReceived =
     (cash ?? 0) + (kantha ?? 0) || null;
   const cashUnallocated = isTotalCashUnallocated(
     cash,
-    displayAmount("d_kantha_cash"),
+    kanthaCash,
     displayAmount("bsp"),
   );
-  const amountsReady = isAgreementReady(cash, kantha);
   const agreementApproved = agreementStatus === "approved";
+  const agreementNotDone = agreementStatus === "not_done" || !agreementStatus;
+  const agreementCancelled = agreementStatus === "cancelled";
   const agreementPending = agreementStatus === "pending";
-  const showReadyToMark =
-    amountsReady && !agreementApproved && !agreementPending;
+  const agreementWindow = useMemo(
+    () => getAgreementWindow(booking.dob || ""),
+    [booking.dob],
+  );
+  const registrationValid = isValidAgreementRegistrationDate(
+    booking.dob || "",
+    registeredOn,
+  );
+
+  async function confirmAndApproveAgreement() {
+    if (!onApproveAgreement) return;
+    if (!registrationValid) {
+      window.alert(
+        `Registration date must be within ${AGREEMENT_LIFE_DAYS} days of the booking date` +
+          (agreementWindow
+            ? ` (${formatDisplayDate(agreementWindow.bookingIso)} → ${formatDisplayDate(agreementWindow.deadlineIso)}).`
+            : "."),
+      );
+      return;
+    }
+    if (
+      !window.confirm(
+        `Confirm the agreement for Site ${booking.siteNo || booking.slNo} was registered on ${formatDisplayDate(registeredOn)}?\n\nMark Agreement done only after registration is complete.`,
+      )
+    ) {
+      return;
+    }
+    await onApproveAgreement(registeredOn);
+  }
 
   const activeEntries = useMemo(
     () =>
@@ -460,71 +504,153 @@ export function UkSquareDetailModal({
           ) : null}
         </div>
         <div className="flex shrink-0 flex-col items-end gap-2">
-          {agreementApproved ? (
-            <div
-              className="rounded-full px-3 py-1.5 text-xs font-semibold"
+          {agreementWindow && !agreementApproved ? (
+            <p
+              className="max-w-[16rem] text-right text-[11px] leading-snug"
               style={{
-                color: "var(--accent)",
-                background: "var(--accent-soft)",
-                border: "1px solid var(--accent)",
+                color: agreementWindow.overdue ? "var(--danger)" : "var(--ink-muted)",
               }}
             >
-              Agreement done
-            </div>
+              Register within {AGREEMENT_LIFE_DAYS} days of booking (by{" "}
+              {formatDisplayDate(agreementWindow.deadlineIso)}).
+              {agreementWindow.overdue
+                ? " Window ended — use the actual registration date within the window."
+                : ` ${agreementWindow.daysLeft} day${agreementWindow.daysLeft === 1 ? "" : "s"} left.`}
+            </p>
           ) : null}
-          {agreementPending ? (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <div
-                className="rounded-full px-3 py-1.5 text-xs font-semibold"
-                style={{
-                  color: "var(--warn)",
-                  background: "var(--bg-deep)",
-                  border: "1px solid var(--warn)",
-                }}
-              >
-                Agreement pending
-              </div>
-              {isBoss && onApproveAgreement ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void onApproveAgreement()}
-                  className="rounded-md px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-                  style={{ background: "var(--accent)" }}
-                >
-                  Approve agreement
-                </button>
-              ) : null}
-            </div>
+
+          {!agreementApproved && agreementDate ? (
+            <p className="text-[11px]" style={{ color: "var(--ink-muted)" }}>
+              Agreement date {formatDisplayDate(agreementDate)}
+            </p>
           ) : null}
-          {showReadyToMark ? (
-            canMarkAgreement && onMarkAgreement ? (
+
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <div
+              className="rounded-full px-3 py-1.5 text-xs font-semibold"
+              style={
+                agreementApproved
+                  ? {
+                      color: "var(--accent)",
+                      background: "var(--accent-soft)",
+                      border: "1px solid var(--accent)",
+                    }
+                  : agreementCancelled
+                    ? {
+                        color: "var(--danger)",
+                        background: "var(--warn-soft)",
+                        border: "1px solid var(--danger)",
+                      }
+                    : agreementPending
+                      ? {
+                          color: "var(--warn)",
+                          background: "var(--bg-deep)",
+                          border: "1px solid var(--warn)",
+                        }
+                      : {
+                          color: "var(--ink-muted)",
+                          background: "var(--bg-deep)",
+                          border: "1px solid var(--line)",
+                        }
+              }
+            >
+              {agreementApproved
+                ? "Agreement done"
+                : agreementCancelled
+                  ? "Cancelled · replacement"
+                  : agreementPending
+                    ? "Agreement pending"
+                    : "Agreement not done"}
+            </div>
+            <div
+              className="rounded-full px-3 py-1.5 text-xs font-semibold"
+              style={
+                kathaReceived
+                  ? {
+                      color: "var(--accent)",
+                      background: "var(--accent-soft)",
+                      border: "1px solid var(--accent)",
+                    }
+                  : {
+                      color: "var(--ink-muted)",
+                      background: "var(--bg-deep)",
+                      border: "1px solid var(--line)",
+                    }
+              }
+            >
+              {kathaReceived ? "Katha received" : "Katha not received"}
+            </div>
+          </div>
+
+          {agreementApproved && agreementRegisteredOn ? (
+            <p className="text-[11px]" style={{ color: "var(--ink-muted)" }}>
+              Registered {formatDisplayDate(agreementRegisteredOn)}
+            </p>
+          ) : null}
+
+          {isBoss ? (
+            <div
+              className="flex w-full max-w-[16rem] flex-col items-stretch gap-1.5 rounded-xl border px-3 py-2"
+              style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+            >
+              <p className="text-[11px] font-semibold" style={{ color: "var(--ink-muted)" }}>
+                Boss · change status
+              </p>
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => void onMarkAgreement()}
-                className="rounded-full px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
-                style={{
-                  color: "var(--ink)",
-                  background: "var(--bg-deep)",
-                  border: "1px solid var(--line)",
-                }}
-                title="Mark agreement — Boss must approve before it counts as done"
+                disabled={busy || agreementNotDone}
+                onClick={() => void onSetAgreementNotDone?.()}
+                className="rounded-md border px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                style={{ borderColor: "var(--line)", background: "#fff", color: "var(--ink)" }}
               >
-                Ready for agreement · Mark
+                Agreement not done
               </button>
-            ) : (
-              <div
-                className="rounded-full px-3 py-1.5 text-xs font-semibold"
-                style={{
-                  color: "var(--ink-muted)",
-                  background: "var(--bg-deep)",
-                  border: "1px solid var(--line)",
-                }}
+              <label className="text-[11px] font-semibold" style={{ color: "var(--ink-muted)" }}>
+                Registered on
+                <input
+                  type="date"
+                  value={registeredOn}
+                  min={agreementWindow?.bookingIso}
+                  max={agreementWindow?.deadlineIso}
+                  onChange={(e) => setRegisteredOn(e.target.value)}
+                  disabled={busy}
+                  className="mt-1 block w-full rounded-md border px-2 py-1.5 text-sm"
+                  style={{
+                    borderColor: registrationValid ? "var(--line)" : "var(--danger)",
+                    color: "var(--ink)",
+                    background: "var(--bg-deep)",
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={busy || !registrationValid || !onApproveAgreement}
+                onClick={() => void confirmAndApproveAgreement()}
+                className="rounded-md px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                style={{ background: "var(--accent)" }}
+                title="Mark done only after the agreement is registered"
               >
-                Ready for agreement
-              </div>
-            )
+                Agreement done
+              </button>
+              <button
+                type="button"
+                disabled={busy || !onCancelForReplacement}
+                onClick={() => void onCancelForReplacement?.()}
+                className="rounded-md border px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                style={{ borderColor: "var(--danger)", color: "var(--danger)", background: "#fff" }}
+              >
+                Cancel → Replace site
+              </button>
+              <button
+                type="button"
+                disabled={busy || !onSetKathaReceived}
+                onClick={() => void onSetKathaReceived?.(!kathaReceived)}
+                className="rounded-md border px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                style={{ borderColor: "var(--line)", background: "#fff", color: "var(--ink)" }}
+              >
+                {kathaReceived ? "Mark Katha not received" : "Mark Katha received"}
+              </button>
+            </div>
           ) : null}
         </div>
       </div>

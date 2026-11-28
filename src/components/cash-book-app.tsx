@@ -122,8 +122,6 @@ export function CashBookApp({
   const [voucherPhotoFlags, setVoucherPhotoFlags] = useState<Record<string, true>>(
     {},
   );
-  const [titleHoldProgress, setTitleHoldProgress] = useState(0);
-  const [titleHolding, setTitleHolding] = useState(false);
   const titleHoldStartRef = useRef<number | null>(null);
   const titleHoldFrameRef = useRef<number | null>(null);
   const titleHoldDoneRef = useRef(false);
@@ -451,16 +449,13 @@ export function CashBookApp({
       titleHoldFrameRef.current = null;
     }
     titleHoldStartRef.current = null;
-    setTitleHolding(false);
-    setTitleHoldProgress(0);
   }
 
   function tickTitleHold(now: number) {
     const start = titleHoldStartRef.current;
     if (start === null) return;
-    const progress = Math.min(1, (now - start) / TITLE_HOLD_MS);
-    setTitleHoldProgress(progress);
-    if (progress >= 1) {
+    // Silent hold — no UI until the full 3s completes.
+    if (now - start >= TITLE_HOLD_MS) {
       if (!titleHoldDoneRef.current) {
         titleHoldDoneRef.current = true;
         clearTitleHold();
@@ -476,13 +471,12 @@ export function CashBookApp({
     e.preventDefault();
     titleHoldDoneRef.current = false;
     titleHoldStartRef.current = performance.now();
-    setTitleHolding(true);
-    setTitleHoldProgress(0);
     titleHoldFrameRef.current = requestAnimationFrame(tickTitleHold);
   }
 
   function endTitleHold() {
     if (titleHoldDoneRef.current) return;
+    if (titleHoldStartRef.current === null) return;
     clearTitleHold();
   }
 
@@ -1001,23 +995,8 @@ export function CashBookApp({
                 onContextMenu={(e) => {
                   if (isAccounts) e.preventDefault();
                 }}
-                title={isAccounts ? "Hold to open UK Square" : undefined}
               >
-                {titleHolding ? (
-                  <span
-                    className="absolute inset-y-0 left-0"
-                    style={{
-                      width: `${titleHoldProgress * 100}%`,
-                      background: "var(--accent-soft)",
-                    }}
-                    aria-hidden
-                  />
-                ) : null}
-                <span className="relative z-10 px-0.5">
-                  {titleHolding
-                    ? `Hold… ${Math.ceil((1 - titleHoldProgress) * 3)}s`
-                    : "Cash Book"}
-                </span>
+                <span className="relative z-10 px-0.5">Cash Book</span>
               </h1>
               <p className="mt-1 text-[13px]" style={{ color: "var(--ink-muted)" }}>
                 Receipts and vouchers together like a bank statement.
@@ -1101,7 +1080,9 @@ export function CashBookApp({
               void applyDateRange(rangeFrom, to);
             }}
             onClearRange={() => void clearDateRange()}
-            onOpenUkSquare={isBoss ? () => setTab("uk-square") : undefined}
+            onOpenUkSquare={
+              canOpenUkSquare ? () => setTab("uk-square") : undefined
+            }
             onUpdateOpeningBalance={async (amount) => {
               const { error } = await supabase
                 .from("cash_book_days")
@@ -1211,34 +1192,31 @@ export function CashBookApp({
             rangeMinDate={isAccounts ? ADVANCE_SEARCH_MIN : undefined}
             rangeMaxDate={isAccounts ? today : undefined}
             lockedEntryDate={isAccounts ? today : undefined}
-            onSearchDateChange={
-              isAccounts
-                ? (date) => {
-                    let next = date;
-                    if (next < ADVANCE_SEARCH_MIN) next = ADVANCE_SEARCH_MIN;
-                    if (next > today) next = today;
-                    if (!next.startsWith("2026")) next = today;
-                    setRangeFrom(next);
-                    setRangeTo(next);
-                    void onDateChange(next);
-                  }
-                : undefined
-            }
-            onRangeFromChange={
-              isAccounts
-                ? undefined
-                : (date) => {
-                    void applyDateRange(date, date);
-                  }
-            }
-            onRangeToChange={
-              isAccounts
-                ? undefined
-                : (date) => {
-                    const to = date < rangeFrom ? rangeFrom : date;
-                    void applyDateRange(rangeFrom, to);
-                  }
-            }
+            onRangeFromChange={(date) => {
+              if (isAccounts) {
+                let from = date;
+                if (from < ADVANCE_SEARCH_MIN) from = ADVANCE_SEARCH_MIN;
+                if (from > today) from = today;
+                const toRaw = rangeTo > today ? today : rangeTo;
+                const to = toRaw < from ? from : toRaw;
+                void applyDateRange(from, to);
+                return;
+              }
+              void applyDateRange(date, date);
+            }}
+            onRangeToChange={(date) => {
+              if (isAccounts) {
+                let to = date;
+                if (to > today) to = today;
+                const from =
+                  rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom;
+                const nextTo = to < from ? from : to;
+                void applyDateRange(from, nextTo);
+                return;
+              }
+              const to = date < rangeFrom ? rangeFrom : date;
+              void applyDateRange(rangeFrom, to);
+            }}
             onClearRange={() => void clearDateRange()}
             recoverableAdvances={recoverableAdvances}
             onUpdateOpeningBalance={async (amount) => {
@@ -1342,34 +1320,31 @@ export function CashBookApp({
             rangeMinDate={isAccounts ? ADVANCE_SEARCH_MIN : undefined}
             rangeMaxDate={isAccounts ? today : undefined}
             lockedEntryDate={isAccounts ? today : undefined}
-            onSearchDateChange={
-              isAccounts
-                ? (date) => {
-                    let next = date;
-                    if (next < ADVANCE_SEARCH_MIN) next = ADVANCE_SEARCH_MIN;
-                    if (next > today) next = today;
-                    if (!next.startsWith("2026")) next = today;
-                    setRangeFrom(next);
-                    setRangeTo(next);
-                    void onDateChange(next);
-                  }
-                : undefined
-            }
-            onRangeFromChange={
-              isAccounts
-                ? undefined
-                : (date) => {
-                    void applyDateRange(date, date);
-                  }
-            }
-            onRangeToChange={
-              isAccounts
-                ? undefined
-                : (date) => {
-                    const to = date < rangeFrom ? rangeFrom : date;
-                    void applyDateRange(rangeFrom, to);
-                  }
-            }
+            onRangeFromChange={(date) => {
+              if (isAccounts) {
+                let from = date;
+                if (from < ADVANCE_SEARCH_MIN) from = ADVANCE_SEARCH_MIN;
+                if (from > today) from = today;
+                const toRaw = rangeTo > today ? today : rangeTo;
+                const to = toRaw < from ? from : toRaw;
+                void applyDateRange(from, to);
+                return;
+              }
+              void applyDateRange(date, date);
+            }}
+            onRangeToChange={(date) => {
+              if (isAccounts) {
+                let to = date;
+                if (to > today) to = today;
+                const from =
+                  rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom;
+                const nextTo = to < from ? from : to;
+                void applyDateRange(from, nextTo);
+                return;
+              }
+              const to = date < rangeFrom ? rangeFrom : date;
+              void applyDateRange(rangeFrom, to);
+            }}
             onClearRange={() => void clearDateRange()}
             onUnlockEntry={async (id) => {
               if (!dayOpen) {

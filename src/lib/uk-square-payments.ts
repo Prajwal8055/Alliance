@@ -72,23 +72,143 @@ export function isTotalCashUnallocated(
 const AGREEMENT_PART = 250_000;
 const AGREEMENT_FULL = 500_000;
 
-export type UkSquareAgreementStatus = "pending" | "approved";
+/** Registration must happen within this many days of the booking date. */
+export const AGREEMENT_LIFE_DAYS = 45;
+
+export type UkSquareAgreementStatus =
+  | "pending"
+  | "approved"
+  | "not_done"
+  | "cancelled";
+
+export type AgreementWindow = {
+  bookingIso: string;
+  deadlineIso: string;
+  /** Whole days from today until deadline (negative if past). */
+  daysLeft: number;
+  overdue: boolean;
+};
+
+export type AgreementAmountPath =
+  | "split_250"
+  | "kantha_500"
+  | "kantha_plus_cash_500";
 
 /**
- * Amounts ready for agreement: Total Cash + Mr. D Kantha (W) ₹2,50,000 each,
- * or full ₹5,00,000 on Mr. D Kantha (W) alone.
+ * Amounts ready for agreement:
+ * - Total Cash + Mr. D Kantha (W) ₹2,50,000 each, or
+ * - full ₹5,00,000 on Mr. D Kantha (W) alone, or
+ * - Mr. D Kantha (W) + D KANTHA Cash together ₹5,00,000
+ *   (Kantha may be under ₹2,50,000) — Boss must approve this path.
  */
+export function getAgreementAmountPath(
+  totalCash: number | null | undefined,
+  mrDKantha: number | null | undefined,
+  dKanthaCash?: number | null | undefined,
+): AgreementAmountPath | null {
+  const cash = Number(totalCash) || 0;
+  const kantha = Number(mrDKantha) || 0;
+  const kanthaCash = Number(dKanthaCash) || 0;
+
+  if (
+    Math.abs(cash - AGREEMENT_PART) < 0.5 &&
+    Math.abs(kantha - AGREEMENT_PART) < 0.5
+  ) {
+    return "split_250";
+  }
+  if (Math.abs(kantha - AGREEMENT_FULL) < 0.5) {
+    return "kantha_500";
+  }
+  // Uneven split: Kantha (W) can be under 2.5L if Cash + Kantha (W) = 5L.
+  if (
+    Math.abs(kantha + kanthaCash - AGREEMENT_FULL) < 0.5 &&
+    kantha + kanthaCash > 0
+  ) {
+    return "kantha_plus_cash_500";
+  }
+  return null;
+}
+
 export function isAgreementReady(
   totalCash: number | null | undefined,
   mrDKantha: number | null | undefined,
+  dKanthaCash?: number | null | undefined,
 ): boolean {
-  const cash = Number(totalCash) || 0;
-  const kantha = Number(mrDKantha) || 0;
+  return getAgreementAmountPath(totalCash, mrDKantha, dKanthaCash) != null;
+}
+
+/** True when readiness comes from Kantha (W) + D KANTHA Cash = 5L (Boss-only). */
+export function isBossOnlyAgreementPath(
+  totalCash: number | null | undefined,
+  mrDKantha: number | null | undefined,
+  dKanthaCash?: number | null | undefined,
+): boolean {
   return (
-    (Math.abs(cash - AGREEMENT_PART) < 0.5 &&
-      Math.abs(kantha - AGREEMENT_PART) < 0.5) ||
-    Math.abs(kantha - AGREEMENT_FULL) < 0.5
+    getAgreementAmountPath(totalCash, mrDKantha, dKanthaCash) ===
+    "kantha_plus_cash_500"
   );
+}
+
+function civilDiffDays(fromIso: string, toIso: string): number {
+  const [fy, fm, fd] = fromIso.split("-").map(Number);
+  const [ty, tm, td] = toIso.split("-").map(Number);
+  const from = Date.UTC(fy, fm - 1, fd);
+  const to = Date.UTC(ty, tm - 1, td);
+  return Math.round((to - from) / 86_400_000);
+}
+
+function addCivilDays(iso: string, days: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+/** 45-day registration window starting on the booking DOB. */
+export function getAgreementWindow(
+  dob: string,
+  todayIso?: string,
+): AgreementWindow | null {
+  const bookingIso = dobToIsoDate(dob);
+  if (!bookingIso) return null;
+  const today =
+    todayIso && /^\d{4}-\d{2}-\d{2}$/.test(todayIso)
+      ? todayIso
+      : new Intl.DateTimeFormat("en-CA", {
+          timeZone: process.env.NEXT_PUBLIC_CASHBOOK_TIMEZONE ?? "Asia/Kolkata",
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(new Date());
+  const deadlineIso = addCivilDays(bookingIso, AGREEMENT_LIFE_DAYS);
+  const daysLeft = civilDiffDays(today, deadlineIso);
+  return {
+    bookingIso,
+    deadlineIso,
+    daysLeft,
+    overdue: daysLeft < 0,
+  };
+}
+
+/**
+ * Registration date must fall on/after booking DOB and within 45 days.
+ * Marking Agreement done is only allowed with a valid registration date
+ * (i.e. after the agreement has actually been registered).
+ */
+export function isValidAgreementRegistrationDate(
+  dob: string,
+  registeredOn: string,
+): boolean {
+  const bookingIso = dobToIsoDate(dob);
+  if (!bookingIso || !/^\d{4}-\d{2}-\d{2}$/.test(registeredOn.trim())) {
+    return false;
+  }
+  const registered = registeredOn.trim();
+  if (registered < bookingIso) return false;
+  const deadlineIso = addCivilDays(bookingIso, AGREEMENT_LIFE_DAYS);
+  return registered <= deadlineIso;
 }
 
 export function categoryMeta(key: UkSquarePaymentCategory) {

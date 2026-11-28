@@ -4,12 +4,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { amountInWordsInr } from "@/lib/amount-in-words";
 import { formatEntryDate } from "@/lib/uk-square-payments";
 
+export type UkSquareAdvanceKind = "advance" | "refund";
+
 export type UkSquareAdvanceRow = {
   id: string;
   destination: "d_kantha" | "d_kantha_cash";
   entryDate: string;
   amount: number;
   note: string;
+  entryKind?: UkSquareAdvanceKind;
 };
 
 type Props = {
@@ -17,6 +20,8 @@ type Props = {
   bspTotal: number;
   /** Advances already posted (lessened from BSP). */
   advances: UkSquareAdvanceRow[];
+  /** Sum of site D KANTHA Cash entries — nets against the advance pool. */
+  siteKanthaCashTotal?: number;
   busy?: boolean;
   /** Accounts may view only; Boss can add/edit/delete. */
   readOnly?: boolean;
@@ -26,6 +31,7 @@ type Props = {
     entryDate: string;
     amount: number;
     remarks: string;
+    entryKind: UkSquareAdvanceKind;
   }) => Promise<void>;
   onUpdate?: (input: {
     id: string;
@@ -33,6 +39,7 @@ type Props = {
     entryDate: string;
     amount: number;
     remarks: string;
+    entryKind: UkSquareAdvanceKind;
   }) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
 };
@@ -65,9 +72,14 @@ function destLabel(d: "d_kantha" | "d_kantha_cash") {
   return d === "d_kantha" ? "Mr. D Kantha (W)" : "D KANTHA Cash";
 }
 
+function signedAmount(row: UkSquareAdvanceRow) {
+  return row.entryKind === "refund" ? -row.amount : row.amount;
+}
+
 export function UkSquareAdvanceModal({
   bspTotal,
   advances,
+  siteKanthaCashTotal = 0,
   busy,
   readOnly = false,
   onClose,
@@ -78,6 +90,7 @@ export function UkSquareAdvanceModal({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const [entryKind, setEntryKind] = useState<UkSquareAdvanceKind>("advance");
   const [destination, setDestination] = useState<"d_kantha" | "d_kantha_cash">(
     "d_kantha_cash",
   );
@@ -111,27 +124,49 @@ export function UkSquareAdvanceModal({
   );
 
   const advancesTotal = useMemo(
-    () => advances.reduce((s, a) => s + a.amount, 0),
+    () => advances.reduce((s, a) => s + signedAmount(a), 0),
     [advances],
   );
+  /** Net advance to D KANTHA Cash still outstanding (refundable). */
+  const kanthaCashAdvanceOutstanding = useMemo(() => {
+    return advances.reduce((s, a) => {
+      if (a.destination !== "d_kantha_cash") return s;
+      return s + signedAmount(a);
+    }, 0);
+  }, [advances]);
+  /** Advance pool after site D KANTHA Cash has drawn it down. */
+  const advancesNetOfKanthaCash = advancesTotal - (siteKanthaCashTotal || 0);
   /** Exclude the row being edited so BSP preview uses the new amount. */
   const advancesTotalForPreview = useMemo(() => {
     if (!editingRow) return advancesTotal;
-    return advancesTotal - editingRow.amount;
+    return advancesTotal - signedAmount(editingRow);
   }, [advancesTotal, editingRow]);
+  const kanthaCashOutstandingForPreview = useMemo(() => {
+    if (!editingRow || editingRow.destination !== "d_kantha_cash") {
+      return kanthaCashAdvanceOutstanding;
+    }
+    return kanthaCashAdvanceOutstanding - signedAmount(editingRow);
+  }, [editingRow, kanthaCashAdvanceOutstanding]);
 
   /** Can go negative when advances exceed sheet BSP. */
   const bspAvailable = (bspTotal || 0) - advancesTotalForPreview;
   const amountN = parseMoney(amount);
+  const signedPost =
+    amountN == null ? 0 : entryKind === "refund" ? -amountN : amountN;
   const bspAfterPost =
-    amountN == null ? bspAvailable : bspAvailable - amountN;
+    amountN == null ? bspAvailable : bspAvailable - signedPost;
   const amountWords = useMemo(() => {
     if (amountN == null) return null;
     return amountInWordsInr(amountN);
   }, [amountN]);
+  const isRefund = entryKind === "refund";
+  const effectiveDestination: "d_kantha" | "d_kantha_cash" = isRefund
+    ? "d_kantha_cash"
+    : destination;
 
   function resetForm() {
     setEditingId(null);
+    setEntryKind("advance");
     setDestination("d_kantha_cash");
     setEntryDate(todayIso());
     setAmount("");
@@ -142,7 +177,10 @@ export function UkSquareAdvanceModal({
   function startEdit(row: UkSquareAdvanceRow) {
     setMenuId(null);
     setEditingId(row.id);
-    setDestination(row.destination);
+    setEntryKind(row.entryKind === "refund" ? "refund" : "advance");
+    setDestination(
+      row.entryKind === "refund" ? "d_kantha_cash" : row.destination,
+    );
     setEntryDate(row.entryDate);
     setAmount(String(row.amount));
     setRemarks(row.note ?? "");
@@ -160,23 +198,31 @@ export function UkSquareAdvanceModal({
       setError("Enter a valid amount greater than zero.");
       return;
     }
+    if (isRefund && amountN > kanthaCashOutstandingForPreview + 0.5) {
+      setError(
+        `Refund cannot exceed outstanding D KANTHA Cash advances (${formatInr(kanthaCashOutstandingForPreview)}).`,
+      );
+      return;
+    }
     setError(null);
     setSaving(true);
     try {
       if (editingId && onUpdate) {
         await onUpdate({
           id: editingId,
-          destination,
+          destination: effectiveDestination,
           entryDate,
           amount: amountN,
           remarks: remarks.trim(),
+          entryKind,
         });
       } else if (onSave) {
         await onSave({
-          destination,
+          destination: effectiveDestination,
           entryDate,
           amount: amountN,
           remarks: remarks.trim(),
+          entryKind,
         });
       }
       resetForm();
@@ -185,8 +231,10 @@ export function UkSquareAdvanceModal({
         err instanceof Error
           ? err.message
           : editingId
-            ? "Could not update advance."
-            : "Could not post advance.",
+            ? "Could not update entry."
+            : isRefund
+              ? "Could not post refund."
+              : "Could not post advance.",
       );
     } finally {
       setSaving(false);
@@ -220,7 +268,13 @@ export function UkSquareAdvanceModal({
           className="mt-1 text-2xl font-semibold"
           style={{ fontFamily: "var(--font-display)" }}
         >
-          {editingId ? "Edit advance" : "Advance"}
+          {editingId
+            ? isRefund
+              ? "Edit refund"
+              : "Edit advance"
+            : isRefund
+              ? "Refund advance"
+              : "Advance"}
         </h2>
         <p
           className="mt-1 text-sm"
@@ -228,7 +282,9 @@ export function UkSquareAdvanceModal({
         >
           {readOnly
             ? "BSP after advances and the advance log. Only Boss can add or edit entries."
-            : "Not linked to any site. Choose where the advance goes — the amount is taken from total BSP Excess Cash."}
+            : isRefund
+              ? "Return advance from D KANTHA Cash back to BSP Excess Cash. Not linked to any site."
+              : "Not linked to any site. Choose where the advance goes — the amount is taken from total BSP Excess Cash."}
         </p>
 
         {readOnly ? (
@@ -250,8 +306,8 @@ export function UkSquareAdvanceModal({
             </p>
             <p className="mt-1 text-xs" style={{ color: "var(--ink-muted)" }}>
               Sheet BSP {formatInr(bspTotal)}
-              {advancesTotal > 0
-                ? ` − advances ${formatInr(advancesTotal)}`
+              {advancesTotal !== 0
+                ? ` − net advances ${formatInr(advancesTotal)}`
                 : ""}
             </p>
             {bspAvailable < 0 ? (
@@ -268,21 +324,24 @@ export function UkSquareAdvanceModal({
         >
           <div>
             <p className="mb-2 text-xs font-medium" style={{ color: "var(--ink-muted)" }}>
-              Goes to
+              Type
             </p>
             <div className="grid gap-2 sm:grid-cols-2">
               {(
                 [
-                  ["d_kantha", "Mr. D Kantha (W)"],
-                  ["d_kantha_cash", "D KANTHA Cash"],
+                  ["advance", "Advance"],
+                  ["refund", "Refund"],
                 ] as const
               ).map(([key, label]) => {
-                const active = destination === key;
+                const active = entryKind === key;
                 return (
                   <button
                     key={key}
                     type="button"
-                    onClick={() => setDestination(key)}
+                    onClick={() => {
+                      setEntryKind(key);
+                      if (key === "refund") setDestination("d_kantha_cash");
+                    }}
                     className="rounded-xl border px-3 py-3 text-left text-sm font-semibold transition"
                     style={{
                       borderColor: active ? "var(--accent)" : "var(--line)",
@@ -298,6 +357,57 @@ export function UkSquareAdvanceModal({
               })}
             </div>
           </div>
+
+          {!isRefund ? (
+            <div>
+              <p className="mb-2 text-xs font-medium" style={{ color: "var(--ink-muted)" }}>
+                Goes to
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    ["d_kantha", "Mr. D Kantha (W)"],
+                    ["d_kantha_cash", "D KANTHA Cash"],
+                  ] as const
+                ).map(([key, label]) => {
+                  const active = destination === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setDestination(key)}
+                      className="rounded-xl border px-3 py-3 text-left text-sm font-semibold transition"
+                      style={{
+                        borderColor: active ? "var(--accent)" : "var(--line)",
+                        background: active ? "var(--accent-soft)" : "#fff",
+                        color: "var(--ink)",
+                        boxShadow: active ? "var(--shadow)" : undefined,
+                      }}
+                      aria-pressed={active}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div
+              className="rounded-xl border px-4 py-3"
+              style={{ borderColor: "var(--line)", background: "var(--bg-deep)" }}
+            >
+              <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+                Refund from
+              </p>
+              <p className="mt-1 text-sm font-semibold">D KANTHA Cash</p>
+              <p className="mt-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                Outstanding advances{" "}
+                <span className="font-semibold tabular-nums">
+                  {formatInr(kanthaCashOutstandingForPreview)}
+                </span>
+              </p>
+            </div>
+          )}
 
           <div
             className="rounded-xl border px-4 py-3"
@@ -317,8 +427,8 @@ export function UkSquareAdvanceModal({
             </p>
             <p className="mt-1 text-xs" style={{ color: "var(--ink-muted)" }}>
               Sheet BSP {formatInr(bspTotal)}
-              {advancesTotalForPreview > 0
-                ? ` − other advances ${formatInr(advancesTotalForPreview)}`
+              {advancesTotalForPreview !== 0
+                ? ` − net advances ${formatInr(advancesTotalForPreview)}`
                 : ""}
               {amountN != null
                 ? ` · after this ${formatInr(bspAfterPost)}`
@@ -421,7 +531,9 @@ export function UkSquareAdvanceModal({
                   : "Posting…"
                 : editingId
                   ? "Save changes"
-                  : "Post advance"}
+                  : isRefund
+                    ? "Post refund"
+                    : "Post advance"}
             </button>
           </div>
         </form>
@@ -450,7 +562,7 @@ export function UkSquareAdvanceModal({
               <thead style={{ background: "var(--bg-deep)", color: "var(--ink-muted)" }}>
                 <tr>
                   <th className="px-3 py-2 font-semibold">Date</th>
-                  <th className="px-3 py-2 font-semibold">To</th>
+                  <th className="px-3 py-2 font-semibold">Type / To</th>
                   <th className="px-3 py-2 text-right font-semibold">Amount</th>
                   {canMutate && (canEdit || onDelete) ? (
                     <th className="px-3 py-2" />
@@ -483,9 +595,31 @@ export function UkSquareAdvanceModal({
                         <td className="px-3 py-2 whitespace-nowrap">
                           {formatEntryDate(row.entryDate)}
                         </td>
-                        <td className="px-3 py-2">{destLabel(row.destination)}</td>
-                        <td className="px-3 py-2 text-right font-semibold tabular-nums whitespace-nowrap">
-                          {formatInr(row.amount)}
+                        <td
+                          className="px-3 py-2"
+                          title={row.note.trim() || undefined}
+                        >
+                          <span className="font-medium">
+                            {row.entryKind === "refund" ? "Refund" : "Advance"}
+                          </span>
+                          <span
+                            className="mt-0.5 block text-[11px]"
+                            style={{ color: "var(--ink-muted)" }}
+                          >
+                            {row.entryKind === "refund"
+                              ? `from ${destLabel(row.destination)}`
+                              : `to ${destLabel(row.destination)}`}
+                          </span>
+                        </td>
+                        <td
+                          className="px-3 py-2 text-right font-semibold tabular-nums whitespace-nowrap"
+                          style={
+                            row.entryKind === "refund"
+                              ? { color: "var(--danger)" }
+                              : undefined
+                          }
+                        >
+                          {formatInr(signedAmount(row))}
                         </td>
                         {canMutate && (canEdit || onDelete) ? (
                           <td className="relative px-3 py-2 text-right whitespace-nowrap">
@@ -567,6 +701,34 @@ export function UkSquareAdvanceModal({
                       </tr>
                     ))}
                     <tr
+                      className="border-t"
+                      style={{ borderColor: "var(--line)" }}
+                    >
+                      <td className="px-3 py-2 font-medium" colSpan={2}>
+                        Net advances (log)
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold tabular-nums whitespace-nowrap">
+                        {formatInr(advancesTotal)}
+                      </td>
+                      {canMutate && (canEdit || onDelete) ? (
+                        <td className="px-3 py-2" />
+                      ) : null}
+                    </tr>
+                    <tr
+                      className="border-t"
+                      style={{ borderColor: "var(--line)" }}
+                    >
+                      <td className="px-3 py-2 font-medium" colSpan={2}>
+                        − Site D KANTHA Cash
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold tabular-nums whitespace-nowrap">
+                        {formatInr(siteKanthaCashTotal || null)}
+                      </td>
+                      {canMutate && (canEdit || onDelete) ? (
+                        <td className="px-3 py-2" />
+                      ) : null}
+                    </tr>
+                    <tr
                       className="border-t-2"
                       style={{
                         borderColor: "var(--line)",
@@ -574,10 +736,17 @@ export function UkSquareAdvanceModal({
                       }}
                     >
                       <td className="px-3 py-2.5 font-semibold" colSpan={2}>
-                        Total
+                        Net advance
                       </td>
-                      <td className="px-3 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap">
-                        {formatInr(advancesTotal)}
+                      <td
+                        className="px-3 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap"
+                        style={
+                          advancesNetOfKanthaCash < 0
+                            ? { color: "var(--danger)" }
+                            : undefined
+                        }
+                      >
+                        {formatInr(advancesNetOfKanthaCash)}
                       </td>
                       {canMutate && (canEdit || onDelete) ? (
                         <td className="px-3 py-2.5" />
