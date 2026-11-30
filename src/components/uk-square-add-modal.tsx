@@ -22,9 +22,9 @@ type Draft = {
   price: string;
   sqft: string;
   toAsBooking: string;
+  totalCash: string;
   mrDKantha: string;
   dKanthaCash: string;
-  bsp: string;
   remarks: string;
 };
 
@@ -45,9 +45,9 @@ const emptyDraft = (): Draft => ({
   price: "",
   sqft: "",
   toAsBooking: "",
+  totalCash: "",
   mrDKantha: "",
   dKanthaCash: "",
-  bsp: "",
   remarks: "",
 });
 
@@ -66,9 +66,9 @@ function bookingToDraft(b: UkSquareBooking): Draft {
     price: moneyStr(b.price),
     sqft: moneyStr(b.sqft),
     toAsBooking: moneyStr(b.toAsBooking),
+    totalCash: moneyStr(b.others),
     mrDKantha: moneyStr(b.mrDKantha),
     dKanthaCash: moneyStr(b.dKantha),
-    bsp: moneyStr(b.bsp),
     remarks: b.remarks ?? "",
   };
 }
@@ -104,14 +104,15 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
 
   const slNo = initial?.slNo ?? nextSlNo;
 
-  const autoTotalCash = useMemo(() => {
-    return (parseMoney(draft.dKanthaCash) ?? 0) + (parseMoney(draft.bsp) ?? 0);
-  }, [draft.dKanthaCash, draft.bsp]);
+  const autoBsp = useMemo(() => {
+    return (parseMoney(draft.totalCash) ?? 0) - (parseMoney(draft.dKanthaCash) ?? 0);
+  }, [draft.totalCash, draft.dKanthaCash]);
 
   const autoTotal = useMemo(() => {
+    const cash = parseMoney(draft.totalCash) ?? 0;
     const kantha = parseMoney(draft.mrDKantha) ?? 0;
-    return autoTotalCash + kantha;
-  }, [autoTotalCash, draft.mrDKantha]);
+    return cash + kantha;
+  }, [draft.totalCash, draft.mrDKantha]);
 
   function setField<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((prev) => ({ ...prev, [key]: value }));
@@ -137,9 +138,9 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
     }
     for (const [label, raw] of [
       ["To AS Booking", draft.toAsBooking],
+      ["Total Cash", draft.totalCash],
       ["Mr. D Kantha (W)", draft.mrDKantha],
       ["D KANTHA Cash", draft.dKanthaCash],
-      ["BSP Excess Cash", draft.bsp],
     ] as const) {
       if (raw.trim() && parseMoney(raw) == null) {
         return `Enter a valid amount for ${label}.`;
@@ -172,8 +173,11 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
     setError(null);
     const kantha = parseMoney(draft.mrDKantha);
     const dKanthaCash = parseMoney(draft.dKanthaCash);
-    const bsp = parseMoney(draft.bsp);
-    const others = autoTotalCash || null;
+    const others = parseMoney(draft.totalCash);
+    const bsp =
+      others != null || dKanthaCash != null
+        ? (others ?? 0) - (dKanthaCash ?? 0)
+        : null;
     const total = (others ?? 0) + (kantha ?? 0);
     const booking: UkSquareBooking = {
       slNo,
@@ -229,7 +233,7 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
               : "Add who booked and which site."
             : step === 2
               ? "Enter rate and plot size."
-              : "Enter booking amounts. Total Cash = D KANTHA Cash + BSP. Total without AS = Total Cash + Mr. D Kantha (W)."}
+              : "Enter booking amounts. BSP Excess Cash = Total Cash − D KANTHA Cash. Total without AS = Total Cash + Mr. D Kantha (W)."}
         </p>
 
         <div className="mt-4 flex gap-1.5" aria-hidden="true">
@@ -371,6 +375,18 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
                 />
               </label>
               <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                Total Cash
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.totalCash}
+                  onChange={(e) => setField("totalCash", e.target.value)}
+                  className={fieldClass}
+                  style={fieldStyle}
+                  placeholder="0"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
                 Mr. D Kantha (W)
                 <input
                   type="text"
@@ -394,32 +410,20 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
                   placeholder="0"
                 />
               </label>
-              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                BSP Excess Cash
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={draft.bsp}
-                  onChange={(e) => setField("bsp", e.target.value)}
-                  className={fieldClass}
-                  style={fieldStyle}
-                  placeholder="0"
-                />
-              </label>
               <div
                 className="rounded-md border px-3 py-2 text-sm"
                 style={{ borderColor: "var(--line)", background: "var(--bg-deep)" }}
               >
-                <span style={{ color: "var(--ink-muted)" }}>Total Cash (auto)</span>
+                <span style={{ color: "var(--ink-muted)" }}>BSP Excess Cash (auto)</span>
                 <p className="mt-0.5 font-semibold tabular-nums">
                   {new Intl.NumberFormat("en-IN", {
                     style: "currency",
                     currency: "INR",
                     maximumFractionDigits: 0,
-                  }).format(autoTotalCash)}
+                  }).format(autoBsp)}
                 </p>
                 <p className="mt-0.5 text-[11px]" style={{ color: "var(--ink-muted)" }}>
-                  D KANTHA Cash + BSP
+                  Total Cash − D KANTHA Cash
                 </p>
               </div>
               <div

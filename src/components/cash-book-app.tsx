@@ -104,6 +104,8 @@ export function CashBookApp({
   const [tab, setTab] = useState<Tab>(() =>
     profile.role === "boss" ? "statement" : "receipts",
   );
+  const [ukSquarePage, setUkSquarePage] = useState<"main" | "reports">("main");
+  const [ukSquareSiteOpen, setUkSquareSiteOpen] = useState(false);
   const [showApproval, setShowApproval] = useState(false);
   const [showLowBalance, setShowLowBalance] = useState(false);
   const [showApprovedNotice, setShowApprovedNotice] = useState(false);
@@ -136,6 +138,12 @@ export function CashBookApp({
   // Accounts may only add/edit on the current cash-book day; Boss/HR can work any open day.
   const dayOpen =
     day.status === "open" && !rangeActive && (isBoss || isToday);
+  // Today's sheet stays editable until 6:30 PM. Approving earlier locks Accounts out.
+  const canApproveDay =
+    isBoss &&
+    !rangeActive &&
+    day.status !== "approved" &&
+    (!isToday || isPastCloseTime());
   const timezone =
     process.env.NEXT_PUBLIC_CASHBOOK_TIMEZONE ?? "Asia/Kolkata";
 
@@ -459,6 +467,7 @@ export function CashBookApp({
       if (!titleHoldDoneRef.current) {
         titleHoldDoneRef.current = true;
         clearTitleHold();
+        setUkSquarePage("main");
         setTab("uk-square");
       }
       return;
@@ -967,9 +976,41 @@ export function CashBookApp({
   return (
     <div className="flex w-full flex-1 flex-col">
       <div
-        className="flex h-16 items-center justify-end gap-3 border-b px-4 sm:px-6"
+        className="flex h-16 items-center justify-between gap-3 border-b px-4 sm:px-6"
         style={{ borderColor: "var(--line)", background: "var(--panel)" }}
       >
+        {tab === "uk-square" && canOpenUkSquare && !ukSquareSiteOpen ? (
+          <div
+            className="inline-flex rounded-xl border p-1"
+            style={{ borderColor: "var(--line)", background: "var(--bg-deep)" }}
+            role="tablist"
+            aria-label="UK Square pages"
+          >
+            {(
+              [
+                ["main", "Main"],
+                ["reports", "Reports"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={ukSquarePage === id}
+                onClick={() => setUkSquarePage(id)}
+                className="rounded-lg px-4 py-1.5 text-sm font-semibold transition"
+                style={{
+                  background: ukSquarePage === id ? "var(--accent)" : "transparent",
+                  color: ukSquarePage === id ? "#fff" : "var(--ink)",
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div />
+        )}
         <AccountMenu
           profile={currentProfile}
           isBoss={isBoss}
@@ -1042,10 +1083,16 @@ export function CashBookApp({
         {tab === "uk-square" && canOpenUkSquare ? (
           <div className="mt-5">
             <UkSquarePanel
-              onBack={() => setTab(isBoss ? "statement" : "receipts")}
+              onBack={() => {
+                setUkSquarePage("main");
+                setUkSquareSiteOpen(false);
+                setTab(isBoss ? "statement" : "receipts");
+              }}
               canAdd={isAccounts || isBoss}
               canDelete={isBoss}
               isBoss={isBoss}
+              page={ukSquarePage}
+              onSiteOpenChange={setUkSquareSiteOpen}
             />
           </div>
         ) : null}
@@ -1066,7 +1113,7 @@ export function CashBookApp({
             rangeTo={rangeTo}
             rangeActive={rangeActive}
             dayActionBusy={busy}
-            showApprove={!rangeActive && day.status !== "approved"}
+            showApprove={canApproveDay}
             showUnlock={!rangeActive && day.status === "approved"}
             canExport={isBoss}
             canChangeEntryDate={isBoss}
@@ -1081,7 +1128,12 @@ export function CashBookApp({
             }}
             onClearRange={() => void clearDateRange()}
             onOpenUkSquare={
-              canOpenUkSquare ? () => setTab("uk-square") : undefined
+              canOpenUkSquare
+                ? () => {
+                    setUkSquarePage("main");
+                    setTab("uk-square");
+                  }
+                : undefined
             }
             onUpdateOpeningBalance={async (amount) => {
               const { error } = await supabase
@@ -1178,7 +1230,7 @@ export function CashBookApp({
             dayOpen={dayOpen}
             openingBalance={rangeActive ? undefined : Number(day.opening_balance ?? 0)}
             canEditOpeningBalance={isBoss && !rangeActive}
-            showApprove={!rangeActive && isBoss && day.status !== "approved"}
+            showApprove={canApproveDay}
             showUnlock={!rangeActive && isBoss && day.status === "approved"}
             showEditWindow
             alwaysEditable={isBoss && !rangeActive}
@@ -1306,7 +1358,7 @@ export function CashBookApp({
             bookDate={bookDate}
             dayStatus={day.status}
             dayOpen={dayOpen}
-            showApprove={!rangeActive && isBoss && day.status !== "approved"}
+            showApprove={canApproveDay}
             showUnlock={!rangeActive && isBoss && day.status === "approved"}
             showEditWindow
             alwaysEditable={isBoss && !rangeActive}

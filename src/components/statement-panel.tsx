@@ -167,7 +167,6 @@ export function StatementPanel({
   const filterHoldStartRef = useRef<number | null>(null);
   const filterHoldFrameRef = useRef<number | null>(null);
   const filterHoldDoneRef = useRef(false);
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const FILTER_HOLD_MS = 3000;
   const [chartMode, setChartMode] = useState<ChartMode>("daily");
   const [txFilter, setTxFilter] = useState<TxFilter>("all");
@@ -179,7 +178,7 @@ export function StatementPanel({
     y: number;
   } | null>(null);
 
-  const [addKind, setAddKind] = useState<"receipt" | "voucher">("receipt");
+  const [addKind, setAddKind] = useState<"receipt" | "voucher" | null>(null);
   const [entryDate, setEntryDate] = useState(bookDate);
   const [description, setDescription] = useState("");
   const [remarks, setRemarks] = useState("");
@@ -187,7 +186,6 @@ export function StatementPanel({
   const [editing, setEditing] = useState<{ kind: "receipt" | "voucher"; id: string } | null>(null);
   const [unlockHoldMs, setUnlockHoldMs] = useState(0);
   const [unlockDone, setUnlockDone] = useState(false);
-  const addMenuRef = useRef<HTMLDivElement>(null);
   const unlockHoldRef = useRef<{ start: number; raf: number } | null>(null);
   const UNLOCK_HOLD_MS = 3000;
 
@@ -247,14 +245,6 @@ export function StatementPanel({
     if (filterHoldStartRef.current === null) return;
     clearFilterHold();
   }
-
-  useEffect(() => {
-    function onDown(e: MouseEvent) {
-      if (!addMenuRef.current?.contains(e.target as Node)) setAddMenuOpen(false);
-    }
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, []);
 
   useEffect(() => {
     return () => {
@@ -502,9 +492,9 @@ export function StatementPanel({
 
   const editable = !rangeActive;
 
-  function openAddEntry(kind: "receipt" | "voucher" = "receipt") {
+  function openAddEntry() {
     setEditing(null);
-    setAddKind(kind);
+    setAddKind(null);
     setEntryDate(bookDate);
     setDescription("");
     setRemarks("");
@@ -545,6 +535,7 @@ export function StatementPanel({
 
   function cancelForm() {
     setEditing(null);
+    setAddKind(null);
     setDescription("");
     setRemarks("");
     setAmount("");
@@ -556,6 +547,10 @@ export function StatementPanel({
   async function submitForm(e: React.FormEvent) {
     e.preventDefault();
     if (!editable) return;
+    if (!editing && !addKind) {
+      setError("Choose Receipt or Voucher first.");
+      return;
+    }
     setBusy(true);
     setError(null);
     const payload = {
@@ -635,89 +630,6 @@ export function StatementPanel({
 
   return (
     <section className="space-y-4">
-      {/* Toolbar */}
-      <div
-        className="flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2.5"
-        style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-      >
-        <label className="flex items-center gap-2 text-[13px]" style={{ color: "var(--ink-muted)" }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-            <rect x="3" y="5" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="1.7" />
-            <path d="M3 10h18M8 3v4M16 3v4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-          </svg>
-          <input
-            type="date"
-            value={rangeFrom}
-            disabled={dayActionBusy}
-            onChange={(e) => onRangeFromChange(e.target.value)}
-            className="rounded-lg border px-2.5 py-1.5 text-sm disabled:opacity-60"
-            style={{ borderColor: "var(--line)", color: "var(--ink)", background: "#fff" }}
-          />
-          <span>—</span>
-          <input
-            type="date"
-            value={rangeTo}
-            min={rangeFrom}
-            disabled={dayActionBusy}
-            onChange={(e) => onRangeToChange(e.target.value)}
-            className="rounded-lg border px-2.5 py-1.5 text-sm disabled:opacity-60"
-            style={{ borderColor: "var(--line)", color: "var(--ink)", background: "#fff" }}
-          />
-        </label>
-        {rangeActive ? (
-          <button
-            type="button"
-            onClick={onClearRange}
-            className="rounded-lg border px-3 py-1.5 text-sm font-medium"
-            style={{ borderColor: "var(--line)" }}
-          >
-            Clear
-          </button>
-        ) : null}
-        {editable ? (
-          <div ref={addMenuRef} className="relative ml-auto flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={busy || dayActionBusy}
-              onClick={() => setAddMenuOpen((o) => !o)}
-              title="Add entry"
-              aria-label="Add entry"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-xl font-semibold text-white disabled:opacity-60"
-              style={{ background: "var(--accent)" }}
-            >
-              +
-            </button>
-            {addMenuOpen ? (
-              <div
-                className="absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden rounded-xl border shadow-[var(--shadow)]"
-                style={{ borderColor: "var(--line)", background: "#fff" }}
-              >
-                <button
-                  type="button"
-                  className="block w-full px-3 py-2.5 text-left text-sm hover:bg-[var(--bg-deep)]"
-                  onClick={() => {
-                    setAddMenuOpen(false);
-                    openAddEntry("receipt");
-                  }}
-                >
-                  Receipt (in)
-                </button>
-                <button
-                  type="button"
-                  className="block w-full px-3 py-2.5 text-left text-sm hover:bg-[var(--bg-deep)]"
-                  onClick={() => {
-                    setAddMenuOpen(false);
-                    openAddEntry("voucher");
-                  }}
-                >
-                  Payment (out)
-                </button>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-
       {/* Summary + chart — minmax(0,…) so the chart cannot crush the balance cards on wide screens */}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <div className="grid min-w-0 gap-3">
@@ -932,6 +844,60 @@ export function StatementPanel({
         className="overflow-hidden rounded-2xl border"
         style={{ borderColor: "var(--line)", background: "var(--panel)", boxShadow: "var(--shadow)" }}
       >
+        <div
+          className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5"
+          style={{ borderColor: "var(--line)" }}
+        >
+          <label className="flex items-center gap-2 text-[13px]" style={{ color: "var(--ink-muted)" }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <rect x="3" y="5" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="1.7" />
+              <path d="M3 10h18M8 3v4M16 3v4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+            </svg>
+            <input
+              type="date"
+              value={rangeFrom}
+              disabled={dayActionBusy}
+              onChange={(e) => onRangeFromChange(e.target.value)}
+              className="rounded-lg border px-2.5 py-1.5 text-sm disabled:opacity-60"
+              style={{ borderColor: "var(--line)", color: "var(--ink)", background: "#fff" }}
+            />
+            <span>—</span>
+            <input
+              type="date"
+              value={rangeTo}
+              min={rangeFrom}
+              disabled={dayActionBusy}
+              onChange={(e) => onRangeToChange(e.target.value)}
+              className="rounded-lg border px-2.5 py-1.5 text-sm disabled:opacity-60"
+              style={{ borderColor: "var(--line)", color: "var(--ink)", background: "#fff" }}
+            />
+          </label>
+          {rangeActive ? (
+            <button
+              type="button"
+              onClick={onClearRange}
+              className="rounded-lg border px-3 py-1.5 text-sm font-medium"
+              style={{ borderColor: "var(--line)" }}
+            >
+              Clear
+            </button>
+          ) : null}
+          {editable ? (
+            <div className="relative ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busy || dayActionBusy}
+                onClick={() => openAddEntry()}
+                title="Add entry"
+                aria-label="Add entry"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-xl font-semibold text-white disabled:opacity-60"
+                style={{ background: "var(--accent)" }}
+              >
+                +
+              </button>
+            </div>
+          ) : null}
+        </div>
         <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3" style={{ borderColor: "var(--line)" }}>
           <h3 className="text-[19px] font-semibold">Transactions</h3>
           <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -1409,98 +1375,165 @@ export function StatementPanel({
           aria-modal="true"
           aria-labelledby="entry-form-title"
         >
-          <form
-            onSubmit={submitForm}
-            className="w-full max-w-md rounded-2xl border p-6 shadow-[var(--shadow)]"
-            style={{ background: "var(--panel)", borderColor: "var(--line)" }}
-          >
-            <h2 id="entry-form-title" className="text-2xl font-semibold">
-              {editing ? "Edit entry" : "Add entry"}
-            </h2>
-            <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
-              {editing ? "Update this receipt or voucher." : "Add a receipt or voucher to the cash book."}
-            </p>
-            <div className="mt-4 grid gap-3">
-              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                Type
-                <select
-                  value={addKind}
-                  disabled={Boolean(editing)}
-                  onChange={(e) => setAddKind(e.target.value as "receipt" | "voucher")}
-                  className="rounded-lg border px-3 py-2 text-sm"
-                  style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+          {!editing && !addKind ? (
+            <div
+              className="w-full max-w-md rounded-2xl border p-6 shadow-[var(--shadow)]"
+              style={{ background: "var(--panel)", borderColor: "var(--line)" }}
+            >
+              <h2 id="entry-form-title" className="text-2xl font-semibold">
+                Add entry
+              </h2>
+              <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
+                Is this entry for a receipt or a voucher?
+              </p>
+              <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddKind("receipt");
+                    setError(null);
+                  }}
+                  className="rounded-xl border px-4 py-4 text-left transition hover:opacity-95"
+                  style={{
+                    borderColor: "var(--accent)",
+                    background: "var(--accent-soft)",
+                    color: "var(--ink)",
+                  }}
                 >
-                  <option value="receipt">Receipt (in)</option>
-                  <option value="voucher">Payment (out)</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                Date
-                <input
-                  type="date"
-                  required
-                  value={canChangeEntryDate ? entryDate : bookDate}
-                  disabled={!canChangeEntryDate}
-                  onChange={(e) => setEntryDate(e.target.value)}
-                  className="rounded-lg border px-3 py-2 text-sm disabled:opacity-80"
+                  <span className="block text-base font-semibold">Receipt</span>
+                  <span className="mt-1 block text-xs" style={{ color: "var(--ink-muted)" }}>
+                    Money in
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddKind("voucher");
+                    setError(null);
+                  }}
+                  className="rounded-xl border px-4 py-4 text-left transition hover:opacity-95"
                   style={{
                     borderColor: "var(--line)",
+                    background: "var(--bg-deep)",
                     color: "var(--ink)",
-                    background: canChangeEntryDate ? undefined : "var(--bg-deep)",
                   }}
-                  title={canChangeEntryDate ? undefined : "Only Boss can change the entry date"}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                Particulars
-                <input
-                  required
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="rounded-lg border px-3 py-2 text-sm"
-                  style={{ borderColor: "var(--line)", color: "var(--ink)" }}
-                  placeholder="Narration…"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                Amount
-                <input
-                  required
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="rounded-lg border px-3 py-2 text-sm"
-                  style={{ borderColor: "var(--line)", color: "var(--ink)" }}
-                />
-              </label>
+                >
+                  <span className="block text-base font-semibold">Voucher</span>
+                  <span className="mt-1 block text-xs" style={{ color: "var(--ink-muted)" }}>
+                    Money out
+                  </span>
+                </button>
+              </div>
+              <div className="mt-5 flex justify-end">
+                <button
+                  type="button"
+                  onClick={cancelForm}
+                  className="rounded-lg border px-4 py-2.5 text-sm font-semibold"
+                  style={{ borderColor: "var(--line)", background: "#fff" }}
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
-            {error ? (
-              <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>
-                {error}
+          ) : (
+            <form
+              onSubmit={submitForm}
+              className="w-full max-w-md rounded-2xl border p-6 shadow-[var(--shadow)]"
+              style={{ background: "var(--panel)", borderColor: "var(--line)" }}
+            >
+              <h2 id="entry-form-title" className="text-2xl font-semibold">
+                {editing
+                  ? "Edit entry"
+                  : addKind === "receipt"
+                    ? "Add receipt"
+                    : "Add voucher"}
+              </h2>
+              <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
+                {editing
+                  ? "Update this receipt or voucher."
+                  : addKind === "receipt"
+                    ? "Enter receipt details."
+                    : "Enter voucher details."}
               </p>
-            ) : null}
-            <div className="mt-5 flex flex-wrap justify-end gap-3">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={cancelForm}
-                className="rounded-lg border px-4 py-2.5 text-sm font-semibold disabled:opacity-60"
-                style={{ borderColor: "var(--line)", background: "#fff" }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-lg px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
-                style={{ background: "var(--accent)" }}
-              >
-                {editing ? "Save" : "Add"}
-              </button>
-            </div>
-          </form>
+              {!editing ? (
+                <button
+                  type="button"
+                  onClick={() => setAddKind(null)}
+                  className="mt-2 text-xs font-semibold underline-offset-2 hover:underline"
+                  style={{ color: "var(--accent)" }}
+                >
+                  Change type
+                </button>
+              ) : null}
+              <div className="mt-4 grid gap-3">
+                <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                  Date
+                  <input
+                    type="date"
+                    required
+                    value={canChangeEntryDate ? entryDate : bookDate}
+                    disabled={!canChangeEntryDate}
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    className="rounded-lg border px-3 py-2 text-sm disabled:opacity-80"
+                    style={{
+                      borderColor: "var(--line)",
+                      color: "var(--ink)",
+                      background: canChangeEntryDate ? undefined : "var(--bg-deep)",
+                    }}
+                    title={canChangeEntryDate ? undefined : "Only Boss can change the entry date"}
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                  Particulars
+                  <input
+                    required
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="rounded-lg border px-3 py-2 text-sm"
+                    style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                    placeholder="Narration…"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                  Amount
+                  <input
+                    required
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    className="rounded-lg border px-3 py-2 text-sm"
+                    style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                  />
+                </label>
+              </div>
+              {error ? (
+                <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>
+                  {error}
+                </p>
+              ) : null}
+              <div className="mt-5 flex flex-wrap justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={cancelForm}
+                  className="rounded-lg border px-4 py-2.5 text-sm font-semibold disabled:opacity-60"
+                  style={{ borderColor: "var(--line)", background: "#fff" }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded-lg px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
+                  style={{ background: "var(--accent)" }}
+                >
+                  {editing ? "Save" : "Add"}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       ) : null}
     </section>

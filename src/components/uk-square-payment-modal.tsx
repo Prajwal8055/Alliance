@@ -7,6 +7,8 @@ import {
   categoryMeta,
   dobToIsoDate,
   formatEntryDate,
+  isSeedPaymentEntry,
+  paymentApprovalChange,
   type UkSquarePaymentCategory,
   type UkSquarePaymentEntry,
 } from "@/lib/uk-square-payments";
@@ -84,6 +86,11 @@ export function UkSquarePaymentModal({
     return { entrySlNo: 1, entryDate: iso, amount: seedAmount };
   }, [entries.length, seedAmount, booking.dob]);
 
+  const change = useMemo(
+    () => paymentApprovalChange(entries, seedAmount),
+    [entries, seedAmount],
+  );
+
   const total = useMemo(() => {
     if (entries.length > 0) {
       return entries
@@ -134,6 +141,15 @@ export function UkSquarePaymentModal({
     }
   }
 
+  async function approveWithContext(row: UkSquarePaymentEntry) {
+    if (!onApprove) return;
+    const msg = change
+      ? `Approve Sl ${row.entrySlNo} · ${formatInr(row.amount)}?\n\nBefore: ${formatInr(change.before)}\nAfter approval: ${formatInr(change.after)}\n\nSheet seed lines with no remarks will be removed so only the updated dated entry remains.`
+      : `Approve payment Sl ${row.entrySlNo} · ${formatInr(row.amount)}?`;
+    if (!window.confirm(msg)) return;
+    await onApprove(row);
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -164,8 +180,40 @@ export function UkSquarePaymentModal({
           {meta.note}.
           {canAdd
             ? " Add one dated amount at a time."
-            : " View only — only Boss can edit these entries."}
+            : " View only — Accounts or Boss can add entries."}
         </p>
+
+        {change ? (
+          <div
+            className="mt-4 rounded-xl border px-3.5 py-3"
+            style={{
+              borderColor: "color-mix(in srgb, var(--warn) 45%, var(--line))",
+              background: "var(--warn-soft)",
+            }}
+            role="status"
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--warn)" }}>
+              Awaiting Boss approval
+            </p>
+            <p className="mt-1.5 text-sm tabular-nums" style={{ color: "var(--ink)" }}>
+              Before{" "}
+              <span className="font-semibold line-through opacity-80">
+                {formatInr(change.before)}
+              </span>
+              <span className="mx-2" style={{ color: "var(--ink-muted)" }}>
+                →
+              </span>
+              After{" "}
+              <span className="font-semibold" style={{ color: "var(--accent)" }}>
+                {formatInr(change.after)}
+              </span>
+            </p>
+            <p className="mt-1 text-[11px]" style={{ color: "var(--ink-muted)" }}>
+              Pending {formatInr(change.pending)}. On approve, empty seed lines are removed;
+              only the updated dated entry is kept.
+            </p>
+          </div>
+        ) : null}
 
         <div
           className="mt-4 overflow-hidden rounded-xl border"
@@ -200,7 +248,7 @@ export function UkSquarePaymentModal({
                     {formatEntryDate(seedRow.entryDate)}
                   </td>
                   <td className="px-3 py-2.5" style={{ color: "var(--ink-muted)" }}>
-                    —
+                    Sheet seed
                   </td>
                   <td className="px-3 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap">
                     {formatInr(seedRow.amount)}
@@ -208,67 +256,100 @@ export function UkSquarePaymentModal({
                   {showRowActions ? <td className="px-3 py-2.5" /> : null}
                 </tr>
               ) : null}
-              {entries.map((row) => (
-                <tr key={row.id} className="border-t" style={{ borderColor: "var(--line)" }}>
-                  <td className="px-3 py-2.5 tabular-nums">{row.entrySlNo}</td>
-                  <td className="px-3 py-2.5 whitespace-nowrap">
-                    {formatEntryDate(row.entryDate)}
-                  </td>
-                  <td className="px-3 py-2.5 max-w-[10rem] whitespace-pre-wrap">
-                    <span className="inline-flex flex-col gap-1">
-                      <span>{row.note?.trim() || "—"}</span>
-                      {row.status === "pending" ? (
-                        <span
-                          className="w-fit rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                          style={{ color: "var(--warn)", background: "var(--bg-deep)" }}
-                        >
-                          Pending
-                        </span>
-                      ) : null}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap">
-                    {formatInr(row.amount)}
-                  </td>
-                  {showRowActions ? (
-                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-2">
-                        {row.status === "pending" && isBoss && onApprove ? (
-                          <button
-                            type="button"
-                            disabled={busy || saving}
-                            onClick={() => void onApprove(row)}
-                            className="text-xs font-semibold disabled:opacity-50"
-                            style={{ color: "var(--accent)" }}
-                          >
-                            Approve
-                          </button>
-                        ) : null}
-                        {canDelete ? (
-                          <button
-                            type="button"
-                            disabled={busy || saving}
-                            onClick={() => void onDelete(row)}
-                            className="text-xs font-semibold disabled:opacity-50"
-                            style={{ color: "var(--danger)" }}
-                          >
-                            Delete
-                          </button>
-                        ) : null}
-                      </div>
+              {entries.map((row) => {
+                const pending = row.status === "pending";
+                const seedLike = isSeedPaymentEntry(row, booking.dob);
+                return (
+                  <tr
+                    key={row.id}
+                    className="border-t"
+                    style={{
+                      borderColor: "var(--line)",
+                      background: pending ? "var(--warn-soft)" : undefined,
+                    }}
+                  >
+                    <td className="px-3 py-2.5 tabular-nums">{row.entrySlNo}</td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      {formatEntryDate(row.entryDate)}
                     </td>
-                  ) : null}
-                </tr>
-              ))}
+                    <td className="px-3 py-2.5 max-w-[10rem] whitespace-pre-wrap">
+                      <span className="inline-flex flex-col gap-1">
+                        <span>
+                          {row.note?.trim() || (seedLike ? "Sheet seed" : "—")}
+                        </span>
+                        {pending ? (
+                          <span
+                            className="w-fit rounded px-2 py-0.5 text-[11px] font-semibold"
+                            style={{ color: "var(--warn)", background: "var(--panel)" }}
+                          >
+                            Pending approval
+                          </span>
+                        ) : null}
+                        {seedLike && change ? (
+                          <span
+                            className="w-fit text-[11px] font-medium"
+                            style={{ color: "var(--ink-muted)" }}
+                          >
+                            Removed after approval
+                          </span>
+                        ) : null}
+                      </span>
+                    </td>
+                    <td
+                      className="px-3 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap"
+                      style={
+                        pending
+                          ? { color: "var(--warn)" }
+                          : seedLike && change
+                            ? { textDecoration: "line-through", color: "var(--ink-muted)" }
+                            : undefined
+                      }
+                    >
+                      {formatInr(row.amount)}
+                    </td>
+                    {showRowActions ? (
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-2">
+                          {pending && isBoss && onApprove ? (
+                            <button
+                              type="button"
+                              disabled={busy || saving}
+                              onClick={() => void approveWithContext(row)}
+                              className="text-xs font-semibold disabled:opacity-50"
+                              style={{ color: "var(--accent)" }}
+                            >
+                              Approve
+                            </button>
+                          ) : null}
+                          {canDelete ? (
+                            <button
+                              type="button"
+                              disabled={busy || saving}
+                              onClick={() => void onDelete(row)}
+                              className="text-xs font-semibold disabled:opacity-50"
+                              style={{ color: "var(--danger)" }}
+                            >
+                              Delete
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                    ) : null}
+                  </tr>
+                );
+              })}
               <tr
                 className="border-t-2"
                 style={{ borderColor: "var(--line)", background: "var(--bg-deep)" }}
               >
                 <td className="px-3 py-2.5 font-semibold" colSpan={3}>
-                  Total (approved)
+                  {change ? "Total after approval" : "Total (approved)"}
                 </td>
-                <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
-                  {formatInr(total || null)}
+                <td
+                  className="px-3 py-2.5 text-right font-semibold tabular-nums"
+                  style={change ? { color: "var(--accent)" } : undefined}
+                >
+                  {formatInr(change ? change.after : total || null)}
                 </td>
                 {showRowActions ? <td /> : null}
               </tr>

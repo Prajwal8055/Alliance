@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RealtorReportPanel } from "@/components/realtor-report-panel";
 import { UkSquareAddModal } from "@/components/uk-square-add-modal";
 import {
   UkSquareAdvanceModal,
@@ -15,7 +16,11 @@ import {
 } from "@/lib/uk-square-data";
 import { UK_SQUARE_AGREEMENT_SEED } from "@/lib/uk-square-agreement-seed";
 import {
+  AGREEMENT_LIFE_DAYS,
   dobToIsoDate,
+  getAgreementWindow,
+  derivedBsp,
+  isRegCategory,
   isTotalCashUnallocated,
   type UkSquareAgreementStatus,
 } from "@/lib/uk-square-payments";
@@ -25,7 +30,16 @@ type AgreementMeta = {
   registeredOn: string | null;
   agreementDate: string | null;
   kathaReceived: boolean;
+  kathaReceivedOn: string | null;
 };
+
+/** Normalize Supabase date / timestamptz strings to yyyy-mm-dd. */
+function normalizeAgreeDate(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const t = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(t)) return t.slice(0, 10);
+  return dobToIsoDate(t);
+}
 
 type Props = {
   onBack: () => void;
@@ -35,11 +49,19 @@ type Props = {
   canDelete?: boolean;
   /** Boss approves pending bookings / payments. */
   isBoss?: boolean;
+  /** Top-bar page: Main (bookings) or Reports. */
+  page?: "main" | "reports";
+  /** True while a site cash/bank detail is open. */
+  onSiteOpenChange?: (open: boolean) => void;
 };
 
 type BookingRow = UkSquareBooking & {
   /** Present when the row lives in uk_square_bookings. */
   dbId?: string;
+  /** Approved Reg amount lines. Not stored on the booking row. */
+  regAmount?: number | null;
+  /** Accounts Reg amount lines waiting for Boss approval. */
+  regPending?: number | null;
 };
 
 type DbRow = {
@@ -68,12 +90,18 @@ type PaySum = {
   kantha: number;
   kanthaCash: number;
   bsp: number;
+  reg: number;
   hasAs: boolean;
   hasCash: boolean;
   hasKantha: boolean;
   hasKanthaCash: boolean;
   hasBsp: boolean;
+  hasReg: boolean;
   has: boolean;
+  /** Accounts lines waiting for Boss approval. */
+  pendingCount: number;
+  /** Pending Reg amount, kept visible before Boss approves. */
+  pendingReg: number;
 };
 
 function formatInr(n: number | null | undefined) {
@@ -196,6 +224,8 @@ export function UkSquarePanel({
   canAdd = false,
   canDelete = false,
   isBoss = false,
+  page = "main",
+  onSiteOpenChange,
 }: Props) {
   const supabase = useMemo(() => createClient(), []);
   /** Edit / Delete / Approve — Boss-only. */
@@ -206,9 +236,21 @@ export function UkSquarePanel({
   const [siteFilter, setSiteFilter] = useState("");
   /** Clickable summary cards: only rows with an amount in that column. */
   const [amountFilter, setAmountFilter] = useState<
-    "kantha" | "kanthaCash" | "bsp" | null
+    "kantha" | "kanthaCash" | "bsp" | "reg" | null
+  >(null);
+  /** Agreement / Katha / Reg stage filters. */
+  const [stageFilter, setStageFilter] = useState<
+    | "agreement_done"
+    | "agreement_not_done"
+    | "katha_done"
+    | "katha_not_done"
+    | "reg_done"
+    | "reg_not_done"
+    | "cancelled"
+    | null
   >(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [stageFiltersOpen, setStageFiltersOpen] = useState(false);
   /** Summary total cards are hidden until revealed via the eye control. */
   const [showTotals, setShowTotals] = useState(false);
   const [added, setAdded] = useState<BookingRow[]>([]);
@@ -249,7 +291,7 @@ export function UkSquarePanel({
       supabase
         .from("uk_square_agreements")
         .select(
-          "booking_sl_no, status, registered_on, agreement_date, katha_received, site_no",
+          "booking_sl_no, status, registered_on, agreement_date, katha_received, katha_received_on, site_no",
         ),
     ]);
 
@@ -278,21 +320,32 @@ export function UkSquarePanel({
         amount: number;
         status: string | null;
       }[]) {
-        // Pending lines wait for Boss — do not fold into sheet totals yet.
-        if (row.status === "pending") continue;
         const cur = map.get(row.booking_sl_no) ?? {
           as: 0,
           cash: 0,
           kantha: 0,
           kanthaCash: 0,
           bsp: 0,
+          reg: 0,
           hasAs: false,
           hasCash: false,
           hasKantha: false,
           hasKanthaCash: false,
           hasBsp: false,
+          hasReg: false,
           has: false,
+          pendingCount: 0,
+          pendingReg: 0,
         };
+        // Pending lines wait for Boss. Reg cash / Reg W still show on the sheet.
+        if (row.status === "pending") {
+          cur.pendingCount += 1;
+          if (isRegCategory(row.category)) {
+            cur.pendingReg += Number(row.amount) || 0;
+          }
+          map.set(row.booking_sl_no, cur);
+          continue;
+        }
         cur.has = true;
         const amt = Number(row.amount) || 0;
         if (row.category === "as_booking") {
@@ -310,6 +363,9 @@ export function UkSquarePanel({
         } else if (row.category === "bsp") {
           cur.bsp += amt;
           cur.hasBsp = true;
+        } else if (isRegCategory(row.category)) {
+          cur.reg += amt;
+          cur.hasReg = true;
         }
         map.set(row.booking_sl_no, cur);
       }
@@ -350,6 +406,7 @@ export function UkSquarePanel({
         registered_on: string | null;
         agreement_date: string | null;
         katha_received: boolean | null;
+        katha_received_on: string | null;
         site_no: string | null;
       }[]) {
         const status = row.status as UkSquareAgreementStatus;
@@ -361,13 +418,14 @@ export function UkSquarePanel({
         ) {
           map.set(row.booking_sl_no, {
             status,
-            registeredOn: row.registered_on,
-            agreementDate: row.agreement_date,
+            registeredOn: normalizeAgreeDate(row.registered_on),
+            agreementDate: normalizeAgreeDate(row.agreement_date),
             kathaReceived: Boolean(row.katha_received),
+            kathaReceivedOn: normalizeAgreeDate(row.katha_received_on),
           });
         }
       }
-      // Fallback: planned date / Katha from Excel seed when DB row missing.
+      // Fallback: planned date / Katha / Reg from Excel seed when DB row missing.
       for (const booking of [
         ...UK_SQUARE_BOOKINGS,
         ...(((bookingsRes.data ?? []) as DbRow[]).map(dbToBooking) as BookingRow[]),
@@ -375,12 +433,41 @@ export function UkSquarePanel({
         if (map.has(booking.slNo)) continue;
         const seed = UK_SQUARE_AGREEMENT_SEED[booking.siteNo];
         if (!seed) continue;
-        map.set(booking.slNo, {
-          status: "not_done",
-          registeredOn: null,
-          agreementDate: seed.agreementDate,
-          kathaReceived: seed.kathaReceived,
-        });
+        const bookingIso = dobToIsoDate(booking.dob || "");
+        if (seed.cancelled) {
+          map.set(booking.slNo, {
+            status: "cancelled",
+            registeredOn: null,
+            agreementDate: null,
+            kathaReceived: false,
+            kathaReceivedOn: null,
+          });
+        } else if (seed.registrationDone) {
+          map.set(booking.slNo, {
+            status: "approved",
+            registeredOn: bookingIso,
+            agreementDate: null,
+            kathaReceived: true,
+            kathaReceivedOn: bookingIso,
+          });
+        } else if (seed.agreementDate) {
+          // Excel agreement date → Agreement done (date kept for countdown history).
+          map.set(booking.slNo, {
+            status: "approved",
+            registeredOn: null,
+            agreementDate: seed.agreementDate,
+            kathaReceived: seed.kathaReceived,
+            kathaReceivedOn: null,
+          });
+        } else {
+          map.set(booking.slNo, {
+            status: "not_done",
+            registeredOn: null,
+            agreementDate: null,
+            kathaReceived: seed.kathaReceived,
+            kathaReceivedOn: null,
+          });
+        }
       }
       setAgreements(map);
     } else {
@@ -423,24 +510,16 @@ export function UkSquarePanel({
     const merged = [...map.values()].map((row) => {
       const pay = paymentSums.get(row.slNo);
       const kantha = pay?.hasKantha ? pay.kantha || null : row.mrDKantha;
-      const dKantha = pay?.hasKanthaCash ? pay.kanthaCash || null : row.dKantha;
-      const bsp = pay?.hasBsp ? pay.bsp || null : row.bsp;
-      const allocated = (dKantha ?? 0) + (bsp ?? 0);
-      // Total Cash = D KANTHA Cash + BSP when allocated; otherwise show orphaned
-      // total_cash payment lines / seed so the sheet matches the site detail head.
-      let others: number | null;
-      if (pay?.hasKanthaCash || pay?.hasBsp) {
-        others = allocated || null;
-      } else if (
-        allocated > 0 &&
-        !isTotalCashUnallocated(row.others, dKantha, bsp)
-      ) {
-        others = allocated || null;
-      } else if (pay?.hasCash) {
-        others = pay.cash || null;
-      } else {
-        others = row.others;
-      }
+      const dKantha = pay?.hasKanthaCash ? Number(pay.kanthaCash) : row.dKantha;
+      const others = pay?.hasCash ? Number(pay.cash) : row.others;
+      // BSP Excess Cash = Total Cash − D KANTHA Cash.
+      const bsp =
+        others != null || dKantha != null
+          ? derivedBsp(others, dKantha)
+          : pay?.hasBsp
+            ? Number(pay.bsp)
+            : row.bsp;
+      const reg = pay?.hasReg ? Number(pay.reg) : null;
       const cashPart = others ?? 0;
       const kanthaPart = kantha ?? 0;
       return {
@@ -451,6 +530,8 @@ export function UkSquarePanel({
         dKantha,
         bsp,
         total: cashPart + kanthaPart || null,
+        regAmount: reg,
+        regPending: pay?.pendingReg ? pay.pendingReg : null,
       };
     });
     return dedupeBySite(merged);
@@ -464,6 +545,11 @@ export function UkSquarePanel({
       return refreshed ?? prev;
     });
   }, [allBookings]);
+
+  useEffect(() => {
+    onSiteOpenChange?.(Boolean(detail));
+    return () => onSiteOpenChange?.(false);
+  }, [detail, onSiteOpenChange]);
 
   const nextSlNo = useMemo(() => {
     const max = allBookings.reduce((m, r) => Math.max(m, r.slNo), 0);
@@ -491,11 +577,38 @@ export function UkSquarePanel({
 
   const q = query.trim().toLowerCase();
   const filtersActive = Boolean(
-    facingFilter || realtorFilter || siteFilter || amountFilter,
+    facingFilter || realtorFilter || siteFilter || amountFilter || stageFilter,
   );
 
   function hasAmount(value: number | null | undefined): boolean {
     return value != null && !Number.isNaN(Number(value)) && Number(value) !== 0;
+  }
+
+  function matchesStageFilter(row: BookingRow): boolean {
+    if (!stageFilter) return true;
+    const st = agreements.get(row.slNo);
+    const agreementDone = st?.status === "approved";
+    const cancelled = st?.status === "cancelled";
+    const kathaDone = Boolean(st?.kathaReceived);
+    const regDone = Boolean(st?.registeredOn);
+    switch (stageFilter) {
+      case "agreement_done":
+        return agreementDone && !cancelled;
+      case "agreement_not_done":
+        return !agreementDone && !cancelled;
+      case "katha_done":
+        return kathaDone;
+      case "katha_not_done":
+        return !kathaDone && !cancelled;
+      case "reg_done":
+        return regDone;
+      case "reg_not_done":
+        return !regDone && !cancelled;
+      case "cancelled":
+        return cancelled;
+      default:
+        return true;
+    }
   }
 
   const rows = useMemo(() => {
@@ -518,18 +631,49 @@ export function UkSquarePanel({
       if (amountFilter === "bsp" && !hasAmount(row.bsp)) {
         return false;
       }
+      if (
+        amountFilter === "reg" &&
+        !hasAmount(row.regAmount) &&
+        !hasAmount(row.regPending)
+      ) {
+        return false;
+      }
+      if (!matchesStageFilter(row)) return false;
       return true;
     });
-  }, [allBookings, q, facingFilter, realtorFilter, siteFilter, amountFilter]);
+  }, [
+    allBookings,
+    q,
+    facingFilter,
+    realtorFilter,
+    siteFilter,
+    amountFilter,
+    stageFilter,
+    agreements,
+  ]);
 
   function clearFilters() {
     setFacingFilter("");
     setRealtorFilter("");
     setSiteFilter("");
     setAmountFilter(null);
+    setStageFilter(null);
   }
 
-  function toggleAmountFilter(key: "kantha" | "kanthaCash" | "bsp") {
+  const stageFilterOptions: {
+    key: NonNullable<typeof stageFilter>;
+    label: string;
+  }[] = [
+    { key: "agreement_done", label: "Agreement done" },
+    { key: "agreement_not_done", label: "Agreement not done" },
+    { key: "katha_done", label: "Katha done" },
+    { key: "katha_not_done", label: "Katha not done" },
+    { key: "reg_done", label: "Reg done" },
+    { key: "reg_not_done", label: "Reg not done" },
+    { key: "cancelled", label: "Cancelled" },
+  ];
+
+  function toggleAmountFilter(key: "kantha" | "kanthaCash" | "bsp" | "reg") {
     setAmountFilter((prev) => (prev === key ? null : key));
   }
 
@@ -545,9 +689,10 @@ export function UkSquarePanel({
         acc.total += row.total ?? 0;
         acc.dKanthaCash += row.dKantha ?? 0;
         acc.bsp += row.bsp ?? 0;
+        acc.reg += (row.regAmount ?? 0) + (row.regPending ?? 0);
         return acc;
       },
-      { sqft: 0, booking: 0, others: 0, kantha: 0, total: 0, dKanthaCash: 0, bsp: 0 },
+      { sqft: 0, booking: 0, others: 0, kantha: 0, total: 0, dKanthaCash: 0, bsp: 0, reg: 0 },
     );
   }, [rows]);
 
@@ -584,34 +729,54 @@ export function UkSquarePanel({
     [rows],
   );
 
+  const agreementForSites = useMemo(() => {
+    return allBookings.map((row) => agreements.get(row.slNo) ?? null);
+  }, [allBookings, agreements]);
+
   const agreementDoneCount = useMemo(
     () =>
-      [...agreements.values()].filter((s) => s.status === "approved").length,
-    [agreements],
+      agreementForSites.filter((s) => s?.status === "approved").length,
+    [agreementForSites],
   );
 
   const agreementPendingCount = useMemo(
     () =>
-      [...agreements.values()].filter((s) => s.status === "pending").length,
-    [agreements],
+      agreementForSites.filter((s) => s?.status === "pending").length,
+    [agreementForSites],
   );
 
   const agreementNotDoneCount = useMemo(
     () =>
-      [...agreements.values()].filter((s) => s.status === "not_done").length,
-    [agreements],
+      agreementForSites.filter((s) => !s || s.status === "not_done").length,
+    [agreementForSites],
   );
 
   const agreementCancelledCount = useMemo(
     () =>
-      [...agreements.values()].filter((s) => s.status === "cancelled").length,
-    [agreements],
+      agreementForSites.filter((s) => s?.status === "cancelled").length,
+    [agreementForSites],
   );
 
   const kathaReceivedCount = useMemo(
-    () => [...agreements.values()].filter((s) => s.kathaReceived).length,
-    [agreements],
+    () => agreementForSites.filter((s) => s?.kathaReceived).length,
+    [agreementForSites],
   );
+
+  const regDoneCount = useMemo(
+    () => agreementForSites.filter((s) => Boolean(s?.registeredOn)).length,
+    [agreementForSites],
+  );
+
+  const overdueRegCount = useMemo(() => {
+    let n = 0;
+    for (const row of allBookings) {
+      const st = agreements.get(row.slNo);
+      if (st?.registeredOn) continue;
+      const win = getAgreementWindow(row.dob || "");
+      if (win?.overdue) n += 1;
+    }
+    return n;
+  }, [allBookings, agreements]);
 
   const agreementSiteTotal = allBookings.length;
   const agreementProgressPct =
@@ -623,17 +788,10 @@ export function UkSquarePanel({
       : 0;
 
   const unallocatedCashRows = useMemo(() => {
-    return rows.filter((r) => {
-      const pay = paymentSums.get(r.slNo);
-      // Cash claim = sheet Total Cash, or orphaned total_cash payment lines if higher.
-      // Only alert when that claim is not covered by D KANTHA Cash + BSP.
-      const claim = Math.max(
-        Number(r.others) || 0,
-        pay?.hasCash ? Number(pay.cash) || 0 : 0,
-      );
-      return isTotalCashUnallocated(claim, r.dKantha, r.bsp);
-    });
-  }, [rows, paymentSums]);
+    return rows.filter((r) =>
+      isTotalCashUnallocated(r.others, r.dKantha, r.bsp, r.regAmount),
+    );
+  }, [rows]);
 
   async function insertInitialPaymentLines(
     booking: UkSquareBooking,
@@ -646,15 +804,15 @@ export function UkSquarePanel({
     if (booking.toAsBooking != null && booking.toAsBooking > 0) {
       lines.push({ category: "as_booking", amount: booking.toAsBooking });
     }
-    // Total Cash is derived — seed cash only into D KANTHA Cash and/or BSP.
+    // Seed Total Cash + Kantha heads. BSP is derived (Total Cash − D KANTHA Cash).
+    if (booking.others != null && booking.others > 0) {
+      lines.push({ category: "total_cash", amount: booking.others });
+    }
     if (booking.mrDKantha != null && booking.mrDKantha > 0) {
       lines.push({ category: "d_kantha", amount: booking.mrDKantha });
     }
     if (booking.dKantha != null && booking.dKantha > 0) {
       lines.push({ category: "d_kantha_cash", amount: booking.dKantha });
-    }
-    if (booking.bsp != null && booking.bsp > 0) {
-      lines.push({ category: "bsp", amount: booking.bsp });
     }
     if (lines.length === 0) return;
     const { error } = await supabase.from("uk_square_payment_entries").insert(
@@ -789,7 +947,7 @@ export function UkSquarePanel({
       <>
         <UkSquareDetailModal
           booking={detail}
-          canAdd={isBoss}
+          canAdd={canAdd || isBoss}
           canDelete={canDelete}
           isBoss={isBoss}
           agreementStatus={agreements.get(detail.slNo)?.status ?? null}
@@ -798,6 +956,7 @@ export function UkSquarePanel({
           }
           agreementDate={agreements.get(detail.slNo)?.agreementDate ?? null}
           kathaReceived={agreements.get(detail.slNo)?.kathaReceived ?? false}
+          kathaReceivedOn={agreements.get(detail.slNo)?.kathaReceivedOn ?? null}
           onClose={() => setDetail(null)}
           onPaymentsChanged={() => loadBookings()}
           onApproveBooking={
@@ -806,8 +965,8 @@ export function UkSquarePanel({
               : undefined
           }
           onApproveAgreement={
-            isBoss
-              ? async (registeredOn) => {
+            canAdd || isBoss
+              ? async () => {
                   const bookingDob = dobToIsoDate(detail.dob || "");
                   if (!bookingDob) {
                     window.alert("This site needs a valid booking date first.");
@@ -820,7 +979,6 @@ export function UkSquarePanel({
                       {
                         p_booking_sl_no: detail.slNo,
                         p_site_no: detail.siteNo,
-                        p_registered_on: registeredOn,
                         p_booking_dob: bookingDob,
                       },
                     );
@@ -831,6 +989,39 @@ export function UkSquarePanel({
                       e instanceof Error
                         ? e.message
                         : "Could not mark agreement done.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+          onSetRegistration={
+            isBoss
+              ? async (registeredOn) => {
+                  const bookingDob = dobToIsoDate(detail.dob || "");
+                  if (!bookingDob) {
+                    window.alert("This site needs a valid booking date first.");
+                    return;
+                  }
+                  setBusy(true);
+                  try {
+                    const { error } = await supabase.rpc(
+                      "set_uk_square_registration",
+                      {
+                        p_booking_sl_no: detail.slNo,
+                        p_registered_on: registeredOn,
+                        p_site_no: detail.siteNo,
+                        p_booking_dob: bookingDob,
+                      },
+                    );
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error
+                        ? e.message
+                        : "Could not mark Reg done.",
                     );
                   } finally {
                     setBusy(false);
@@ -909,7 +1100,11 @@ export function UkSquarePanel({
           }
           onSetKathaReceived={
             isBoss
-              ? async (received) => {
+              ? async (received, kathaDate) => {
+                  if (received && !kathaDate) {
+                    window.alert("Enter the Katha received date.");
+                    return;
+                  }
                   setBusy(true);
                   try {
                     const { error } = await supabase.rpc(
@@ -920,6 +1115,7 @@ export function UkSquarePanel({
                         p_site_no: detail.siteNo,
                         p_agreement_date:
                           agreements.get(detail.slNo)?.agreementDate ?? null,
+                        p_katha_date: received ? kathaDate : null,
                       },
                     );
                     if (error) throw new Error(error.message);
@@ -995,6 +1191,199 @@ export function UkSquarePanel({
           ) : null}
         </div>
 
+        {page === "reports" ? (
+          <div className="space-y-4 pt-1">
+            {isBoss ? <RealtorReportPanel bookings={allBookings} /> : null}
+            <p className="text-sm" style={{ color: "var(--ink-muted)" }}>
+              Snapshot of agreement, Katha, registration, and cash attention.
+            </p>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              {(
+                [
+                  {
+                    label: "Agreement",
+                    value: `${agreementDoneCount}/${agreementSiteTotal}`,
+                    hint: `Not done ${agreementNotDoneCount}${
+                      agreementPendingCount > 0
+                        ? ` · Pending ${agreementPendingCount}`
+                        : ""
+                    }${
+                      agreementCancelledCount > 0
+                        ? ` · Cancelled ${agreementCancelledCount}`
+                        : ""
+                    }`,
+                    done: agreementDoneCount,
+                    total: agreementSiteTotal,
+                  },
+                  {
+                    label: "Katha",
+                    value: `${kathaReceivedCount}/${agreementSiteTotal}`,
+                    hint: `Not received ${Math.max(0, agreementSiteTotal - kathaReceivedCount)}`,
+                    done: kathaReceivedCount,
+                    total: agreementSiteTotal,
+                  },
+                  {
+                    label: "Reg",
+                    value: `${regDoneCount}/${agreementSiteTotal}`,
+                    hint:
+                      overdueRegCount > 0
+                        ? `${overdueRegCount} past ${AGREEMENT_LIFE_DAYS}-day window`
+                        : `Within ${AGREEMENT_LIFE_DAYS}-day window`,
+                    done: regDoneCount,
+                    total: agreementSiteTotal,
+                  },
+                ] as const
+              ).map((card) => {
+                const pct =
+                  card.total > 0
+                    ? Math.min(100, Math.round((card.done / card.total) * 100))
+                    : 0;
+                return (
+                  <div
+                    key={card.label}
+                    className="rounded-xl border px-3.5 py-3"
+                    style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+                  >
+                    <p
+                      className="text-[11px] font-medium uppercase tracking-wide"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      {card.label}
+                    </p>
+                    <p
+                      className="mt-1 text-2xl font-semibold tabular-nums"
+                      style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
+                    >
+                      {card.value}
+                    </p>
+                    <div
+                      className="mt-2 h-1 overflow-hidden rounded-full"
+                      style={{ background: "var(--bg-deep)" }}
+                    >
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${pct}%`, background: "var(--accent)" }}
+                      />
+                    </div>
+                    <p className="mt-2 text-[11px]" style={{ color: "var(--ink-muted)" }}>
+                      {card.hint}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {(
+                [
+                  ["To AS Booking", totals.booking],
+                  ["Mr. D Kantha (W)", totals.kantha],
+                  ["D KANTHA Cash", totals.dKanthaCash],
+                  ["BSP Excess Cash", totals.bsp],
+                  ["Reg cash + Reg W", totals.reg],
+                ] as const
+              ).map(([label, amount]) => (
+                <div
+                  key={label}
+                  className="rounded-xl border px-3.5 py-3"
+                  style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+                >
+                  <p
+                    className="text-[11px] font-medium uppercase tracking-wide"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    {label}
+                  </p>
+                  <p
+                    className="mt-1 text-lg font-semibold tabular-nums"
+                    style={{ fontFamily: "var(--font-display)" }}
+                  >
+                    {formatInr(amount)}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div
+              className="rounded-xl border px-3.5 py-3"
+              style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+            >
+              <p className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
+                Needs attention
+              </p>
+              <ul className="mt-2 space-y-1.5 text-sm" style={{ color: "var(--ink-muted)" }}>
+                <li>
+                  Cash allocation ·{" "}
+                  <span
+                    className="font-semibold tabular-nums"
+                    style={{
+                      color:
+                        unallocatedCashRows.length > 0
+                          ? "var(--danger)"
+                          : "var(--accent)",
+                    }}
+                  >
+                    {unallocatedCashRows.length} site
+                    {unallocatedCashRows.length === 1 ? "" : "s"}
+                  </span>
+                </li>
+                <li>
+                  Reg window overdue ·{" "}
+                  <span
+                    className="font-semibold tabular-nums"
+                    style={{
+                      color: overdueRegCount > 0 ? "var(--danger)" : "var(--accent)",
+                    }}
+                  >
+                    {overdueRegCount} site{overdueRegCount === 1 ? "" : "s"}
+                  </span>
+                </li>
+                <li>
+                  Bookings awaiting Boss ·{" "}
+                  <span className="font-semibold tabular-nums" style={{ color: "var(--ink)" }}>
+                    {pendingCount}
+                  </span>
+                </li>
+                <li>
+                  Advances posted ·{" "}
+                  <span className="font-semibold tabular-nums" style={{ color: "var(--ink)" }}>
+                    {formatInr(advanceTotals.all)}
+                  </span>
+                </li>
+              </ul>
+              {unallocatedCashRows.length > 0 ? (
+                <p className="mt-3 text-sm" style={{ color: "var(--ink)" }}>
+                  Open from Main:{" "}
+                  {unallocatedCashRows.slice(0, 12).map((r, i) => (
+                    <span key={`rep-unalloc-${r.slNo}`}>
+                      {i > 0 ? ", " : null}
+                      <button
+                        type="button"
+                        onClick={() => setDetail(r)}
+                        className="font-semibold underline underline-offset-2"
+                        style={{ color: "var(--accent)" }}
+                      >
+                        Site {r.siteNo || r.slNo}
+                      </button>
+                    </span>
+                  ))}
+                  {unallocatedCashRows.length > 12
+                    ? ` · +${unallocatedCashRows.length - 12} more`
+                    : null}
+                </p>
+              ) : null}
+              {overdueRegCount > 0 ? (
+                <p className="mt-2 text-[11px]" style={{ color: "var(--ink-muted)" }}>
+                  Overdue = booking date + {AGREEMENT_LIFE_DAYS} days passed and Reg still open.
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {page === "main" ? (
+        <>
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             <label className="relative min-w-[min(100%,16rem)] flex-1 max-w-md">
@@ -1081,17 +1470,26 @@ export function UkSquarePanel({
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setFiltersOpen((o) => !o)}
+                onClick={() => {
+                  setStageFiltersOpen(false);
+                  setFiltersOpen((o) => !o);
+                }}
                 className={toolBtnClass}
                 style={{
-                  borderColor: filtersActive || filtersOpen ? "var(--accent)" : "var(--line)",
+                  borderColor:
+                    facingFilter || realtorFilter || siteFilter || filtersOpen
+                      ? "var(--accent)"
+                      : "var(--line)",
                   background:
-                    filtersActive || filtersOpen ? "var(--accent-soft)" : "var(--panel)",
+                    facingFilter || realtorFilter || siteFilter || filtersOpen
+                      ? "var(--accent-soft)"
+                      : "var(--panel)",
                   color: "var(--ink)",
                 }}
                 aria-expanded={filtersOpen}
               >
-                Filters{filtersActive ? " · on" : ""}
+                Filters
+                {facingFilter || realtorFilter || siteFilter ? " · on" : ""}
               </button>
               {filtersOpen ? (
                 <div
@@ -1183,8 +1581,12 @@ export function UkSquarePanel({
                   <div className="mt-4 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={clearFilters}
-                      disabled={!filtersActive}
+                      onClick={() => {
+                        setFacingFilter("");
+                        setRealtorFilter("");
+                        setSiteFilter("");
+                      }}
+                      disabled={!facingFilter && !realtorFilter && !siteFilter}
                       className="h-10 rounded-lg border px-3 text-sm font-semibold disabled:opacity-50"
                       style={{ borderColor: "var(--line)", background: "#fff" }}
                     >
@@ -1198,6 +1600,81 @@ export function UkSquarePanel({
                     >
                       Apply
                     </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setFiltersOpen(false);
+                  setStageFiltersOpen((o) => !o);
+                }}
+                className={toolBtnClass}
+                style={{
+                  borderColor: stageFilter || stageFiltersOpen ? "var(--accent)" : "var(--line)",
+                  background:
+                    stageFilter || stageFiltersOpen ? "var(--accent-soft)" : "var(--panel)",
+                  color: "var(--ink)",
+                }}
+                aria-expanded={stageFiltersOpen}
+                title="Filter by Agreement, Katha, Reg, or Cancelled"
+              >
+                Status
+                {stageFilter
+                  ? ` · ${stageFilterOptions.find((o) => o.key === stageFilter)?.label ?? "on"}`
+                  : ""}
+              </button>
+              {stageFiltersOpen ? (
+                <div
+                  className="absolute left-0 z-30 mt-2 w-[min(18rem,calc(100vw-2rem))] rounded-xl border p-3 shadow-[var(--shadow)] sm:left-auto sm:right-0"
+                  style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+                >
+                  <div className="flex items-center justify-between gap-2 px-1 pb-2">
+                    <p className="text-sm font-semibold">Stage status</p>
+                    <button
+                      type="button"
+                      onClick={() => setStageFiltersOpen(false)}
+                      className="text-xs font-semibold"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStageFilter(null);
+                        setStageFiltersOpen(false);
+                      }}
+                      className="rounded-lg px-3 py-2 text-left text-sm font-medium transition hover:bg-[var(--accent-soft)]"
+                      style={{
+                        color: stageFilter == null ? "var(--accent)" : "var(--ink)",
+                        background: stageFilter == null ? "var(--accent-soft)" : undefined,
+                      }}
+                    >
+                      All sites
+                    </button>
+                    {stageFilterOptions.map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => {
+                          setStageFilter((prev) => (prev === opt.key ? null : opt.key));
+                          setStageFiltersOpen(false);
+                        }}
+                        className="rounded-lg px-3 py-2 text-left text-sm font-medium transition hover:bg-[var(--accent-soft)]"
+                        style={{
+                          color: stageFilter === opt.key ? "var(--accent)" : "var(--ink)",
+                          background:
+                            stageFilter === opt.key ? "var(--accent-soft)" : undefined,
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
               ) : null}
@@ -1285,9 +1762,11 @@ export function UkSquarePanel({
             {` · Katha ${kathaReceivedCount}`}
           </p>
         </div>
+        </>
+        ) : null}
       </header>
 
-      {unallocatedCashRows.length > 0 ? (
+      {page === "main" && unallocatedCashRows.length > 0 ? (
         <div
           className="flex gap-3 rounded-xl border px-4 py-3"
           style={{
@@ -1310,23 +1789,31 @@ export function UkSquarePanel({
               {unallocatedCashRows.length === 1 ? " needs" : "s need"} cash allocation
             </p>
             <p className="mt-0.5 text-sm" style={{ color: "var(--ink)" }}>
-              Total Cash must sit in D KANTHA Cash and/or BSP Excess Cash
-              {unallocatedCashRows.length > 0
-                ? ` — ${unallocatedCashRows
-                    .slice(0, 8)
-                    .map((r) => `Site ${r.siteNo || r.slNo}`)
-                    .join(", ")}`
-                : ""}
-              {unallocatedCashRows.length > 8
-                ? ` · +${unallocatedCashRows.length - 8} more`
-                : ""}
-              . Open each site to post the split.
+              BSP Excess Cash must equal Total Cash − D KANTHA Cash —{" "}
+              {unallocatedCashRows.map((r, i) => (
+                <span key={`unalloc-${r.slNo}`}>
+                  {i > 0 ? ", " : null}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuSlNo(null);
+                      setDetail(r);
+                    }}
+                    className="font-semibold underline underline-offset-2 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                    style={{ color: "var(--accent)" }}
+                    title={`Open Site ${r.siteNo || r.slNo}`}
+                  >
+                    Site {r.siteNo || r.slNo}
+                  </button>
+                </span>
+              ))}
+              . Open a site to fix Total Cash / D KANTHA Cash.
             </p>
           </div>
         </div>
       ) : null}
 
-      {showTotals ? (
+      {page === "main" && showTotals ? (
         <div className="grid gap-2.5 grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
           <div
             className={metricCardClass}
@@ -1424,9 +1911,31 @@ export function UkSquarePanel({
               {amountFilter === "bsp" ? "Filter on · click to clear" : "Click to filter"}
             </p>
           </button>
+          <button
+            type="button"
+            onClick={() => toggleAmountFilter("reg")}
+            className={`${metricCardClass} transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]`}
+            style={{
+              borderColor: amountFilter === "reg" ? "var(--accent)" : "var(--line)",
+              background: amountFilter === "reg" ? "var(--accent-soft)" : "var(--panel)",
+            }}
+            aria-pressed={amountFilter === "reg"}
+            title="Show only rows with Reg cash or Reg W"
+          >
+            <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+              Reg cash + W
+            </p>
+            <p className="mt-1 text-xl font-semibold tabular-nums" style={{ fontFamily: "var(--font-display)" }}>
+              {formatInr(totals.reg)}
+            </p>
+            <p className="mt-1 text-[11px] font-medium" style={{ color: "var(--accent)" }}>
+              {amountFilter === "reg" ? "Filter on · click to clear" : "Click to filter"}
+            </p>
+          </button>
         </div>
       ) : null}
 
+      {page === "main" ? (
       <div
         className="overflow-hidden rounded-xl border"
         style={{ borderColor: "var(--line)", background: "var(--panel)" }}
@@ -1487,6 +1996,9 @@ export function UkSquarePanel({
                 <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Total without AS
                 </th>
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  Reg cash + W
+                </th>
                 {showActions ? (
                   <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                     Actions
@@ -1498,7 +2010,7 @@ export function UkSquarePanel({
               {rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={showActions ? 15 : 14}
+                    colSpan={showActions ? 16 : 15}
                     className="px-6 py-14 text-center"
                   >
                     <p className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
@@ -1527,24 +2039,52 @@ export function UkSquarePanel({
                   </td>
                 </tr>
               ) : (
-                rows.map((row) => (
+                rows.map((row) => {
+                  const payPending = paymentSums.get(row.slNo)?.pendingCount ?? 0;
+                  const agree = agreements.get(row.slNo);
+                  const agreementDone = agree?.status === "approved";
+                  const cancelled = agree?.status === "cancelled";
+                  const kathaDone = Boolean(agree?.kathaReceived);
+                  const regDone = Boolean(agree?.registeredOn);
+                  const statusTitle = cancelled
+                    ? "Cancelled"
+                    : [
+                        agreementDone ? "Agreement done" : "Agreement not done",
+                        kathaDone ? "Katha received" : "Katha not received",
+                        regDone ? "Reg done" : "Reg not done",
+                      ].join(" · ");
+                  const rowTitle =
+                    payPending > 0
+                      ? `${statusTitle} · ${payPending} payment line${payPending === 1 ? "" : "s"} awaiting Boss approval`
+                      : statusTitle;
+                  return (
                   <tr
                     key={`site-${row.siteNo || "x"}-${row.slNo}`}
                     className="border-t cursor-pointer transition-colors duration-150 hover:bg-[var(--accent-soft)]"
-                    style={{ borderColor: "var(--line)" }}
+                    style={{
+                      borderColor: "var(--line)",
+                      background: payPending > 0
+                        ? "var(--warn-soft)"
+                        : cancelled
+                          ? "var(--danger-soft)"
+                          : undefined,
+                    }}
                     onClick={() => {
                       setMenuSlNo(null);
                       setDetail(row);
                     }}
-                    title="Click to view cash & bank detail"
+                    title={rowTitle}
                   >
                     <td className="px-3 py-3 tabular-nums whitespace-nowrap">{row.slNo}</td>
                     <td className="px-3 py-3 whitespace-nowrap" style={{ color: "var(--ink-muted)" }}>
                       {row.dob || "—"}
                     </td>
-                    <td className="px-3 py-3 font-medium whitespace-pre-line">
+                    <td
+                      className="px-3 py-3 font-medium whitespace-pre-line"
+                      title={rowTitle}
+                    >
                       <span className="inline-flex flex-wrap items-center gap-2">
-                        <span>{row.clientName}</span>
+                        <span title={rowTitle}>{row.clientName}</span>
                         {row.status === "pending" ? (
                           <span
                             className="rounded px-1.5 py-0.5 text-[11px] font-semibold"
@@ -1553,6 +2093,49 @@ export function UkSquarePanel({
                             Pending
                           </span>
                         ) : null}
+                        {payPending > 0 ? (
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[11px] font-semibold"
+                            style={{ color: "var(--warn)", background: "var(--panel)" }}
+                          >
+                            {payPending} to approve
+                          </span>
+                        ) : null}
+                        {cancelled ? (
+                          <span
+                            className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ background: "var(--danger)" }}
+                            title={statusTitle}
+                            aria-label="Cancelled"
+                          />
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1"
+                            title={statusTitle}
+                            aria-label={statusTitle}
+                          >
+                            {(
+                              [
+                                { done: agreementDone, short: "A" },
+                                { done: kathaDone, short: "K" },
+                                { done: regDone, short: "R" },
+                              ] as const
+                            ).map((step) => (
+                              <span
+                                key={step.short}
+                                className="inline-flex h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{
+                                  background: step.done
+                                    ? "var(--accent)"
+                                    : "var(--line)",
+                                  boxShadow: step.done
+                                    ? "0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent)"
+                                    : undefined,
+                                }}
+                              />
+                            ))}
+                          </span>
+                        )}
                       </span>
                     </td>
                     <td className="px-3 py-3 whitespace-nowrap font-semibold">{row.siteNo || "—"}</td>
@@ -1570,13 +2153,18 @@ export function UkSquarePanel({
                     <td
                       className="px-3 py-3 text-right tabular-nums whitespace-nowrap"
                       style={
-                        isTotalCashUnallocated(row.others, row.dKantha, row.bsp)
+                        isTotalCashUnallocated(row.others, row.dKantha, row.bsp, row.regAmount)
                           ? { color: "var(--danger)", fontWeight: 600 }
                           : undefined
                       }
                       title={
-                        isTotalCashUnallocated(row.others, row.dKantha, row.bsp)
-                          ? "Total Cash must equal D KANTHA Cash + BSP Excess Cash"
+                        isTotalCashUnallocated(
+                          row.others,
+                          row.dKantha,
+                          row.bsp,
+                          row.regAmount,
+                        )
+                          ? "BSP Excess Cash must equal Total Cash − D KANTHA Cash"
                           : undefined
                       }
                     >
@@ -1593,6 +2181,21 @@ export function UkSquarePanel({
                     </td>
                     <td className="px-3 py-3 text-right tabular-nums font-medium whitespace-nowrap">
                       {formatInr(row.total)}
+                    </td>
+                    <td
+                      className="px-3 py-3 text-right tabular-nums whitespace-nowrap"
+                      style={row.regPending ? { color: "var(--warn)", fontWeight: 600 } : undefined}
+                      title={
+                        row.regPending
+                          ? "Accounts entry awaiting Boss approval"
+                          : undefined
+                      }
+                    >
+                      {formatInr(
+                        row.regAmount != null || row.regPending != null
+                          ? (row.regAmount ?? 0) + (row.regPending ?? 0)
+                          : null,
+                      )}
                     </td>
                     {showActions ? (
                       <td
@@ -1682,7 +2285,8 @@ export function UkSquarePanel({
                       </td>
                     ) : null}
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
             {rows.length > 0 ? (
@@ -1700,27 +2304,33 @@ export function UkSquarePanel({
                   <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
                     {new Intl.NumberFormat("en-IN", {
                       maximumFractionDigits: 0,
-                    }).format(totals.sqft)}
+                    }).format(sheetTotals.sqft)}
                   </td>
                   <td className="px-3 py-2.5" />
                   <td className="px-3 py-2.5" />
                   <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
-                    {formatInr(totals.booking)}
+                    {formatInr(sheetTotals.booking)}
                   </td>
                   <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
-                    {formatInr(totals.others)}
+                    {formatInr(sheetTotals.others)}
                   </td>
                   <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
-                    {formatInr(totals.kantha)}
+                    {formatInr(sheetTotals.kantha)}
+                  </td>
+                  <td
+                    className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap"
+                    title="Sum of site D KANTHA Cash (excludes Advance)"
+                  >
+                    {formatInr(sheetTotals.dKanthaCash)}
                   </td>
                   <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
-                    {formatInr(totals.dKanthaCash)}
+                    {formatInr(sheetTotals.bsp)}
                   </td>
                   <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
-                    {formatInr(totals.bsp)}
+                    {formatInr(sheetTotals.total)}
                   </td>
                   <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
-                    {formatInr(totals.total)}
+                    {formatInr(sheetTotals.reg)}
                   </td>
                   {showActions ? <td className="px-3 py-2.5" /> : null}
                 </tr>
@@ -1729,6 +2339,7 @@ export function UkSquarePanel({
           </table>
         </div>
       </div>
+      ) : null}
 
       {(showAdd && canAdd) || editing ? (
         <UkSquareAddModal
