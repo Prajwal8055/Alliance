@@ -21,6 +21,7 @@ type Draft = {
   realtors: string;
   price: string;
   sqft: string;
+  srValue: string;
   toAsBooking: string;
   totalCash: string;
   mrDKantha: string;
@@ -44,6 +45,7 @@ const emptyDraft = (): Draft => ({
   realtors: "",
   price: "",
   sqft: "",
+  srValue: "1200",
   toAsBooking: "",
   totalCash: "",
   mrDKantha: "",
@@ -65,6 +67,7 @@ function bookingToDraft(b: UkSquareBooking): Draft {
     realtors: b.realtors ?? "",
     price: moneyStr(b.price),
     sqft: moneyStr(b.sqft),
+    srValue: moneyStr(b.srValue ?? 1200),
     toAsBooking: moneyStr(b.toAsBooking),
     totalCash: moneyStr(b.others),
     mrDKantha: moneyStr(b.mrDKantha),
@@ -134,6 +137,9 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
       if (draft.sqft.trim() && parseMoney(draft.sqft) == null) {
         return "Enter a valid sqft.";
       }
+      if (draft.srValue.trim() && parseMoney(draft.srValue) == null) {
+        return "Enter a valid SR value.";
+      }
       return null;
     }
     for (const [label, raw] of [
@@ -186,6 +192,7 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
       siteNo: draft.siteNo.trim(),
       price: parseMoney(draft.price),
       sqft: parseMoney(draft.sqft),
+      srValue: parseMoney(draft.srValue) ?? 1200,
       facing: draft.facing.trim(),
       realtors: draft.realtors.trim(),
       toAsBooking: parseMoney(draft.toAsBooking),
@@ -349,6 +356,18 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
                   className={fieldClass}
                   style={fieldStyle}
                   placeholder="1499"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                SR value
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.srValue}
+                  onChange={(e) => setField("srValue", e.target.value)}
+                  className={fieldClass}
+                  style={fieldStyle}
+                  placeholder="1200"
                 />
               </label>
               <p className="text-xs" style={{ color: "var(--ink-muted)" }}>

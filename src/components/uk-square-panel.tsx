@@ -15,10 +15,11 @@ import {
   type UkSquareBooking,
 } from "@/lib/uk-square-data";
 import { UK_SQUARE_AGREEMENT_SEED } from "@/lib/uk-square-agreement-seed";
+import { todayBookDate } from "@/lib/dates";
 import {
   AGREEMENT_LIFE_DAYS,
   dobToIsoDate,
-  getAgreementWindow,
+  getAgreementCountdown,
   derivedBsp,
   isRegCategory,
   isTotalCashUnallocated,
@@ -72,6 +73,7 @@ type DbRow = {
   site_no: string;
   price: number | null;
   sqft: number | null;
+  sr_value: number | null;
   facing: string;
   realtors: string;
   to_as_booking: number | null;
@@ -154,6 +156,7 @@ function dbToBooking(row: DbRow): BookingRow {
     siteNo: row.site_no ?? "",
     price: row.price == null ? null : Number(row.price),
     sqft: row.sqft == null ? null : Number(row.sqft),
+    srValue: row.sr_value == null ? 1200 : Number(row.sr_value),
     facing: row.facing ?? "",
     realtors: row.realtors ?? "",
     toAsBooking: row.to_as_booking == null ? null : Number(row.to_as_booking),
@@ -205,6 +208,7 @@ function bookingPayload(
     site_no: booking.siteNo,
     price: booking.price,
     sqft: booking.sqft,
+    sr_value: booking.srValue ?? 1200,
     facing: booking.facing,
     realtors: booking.realtors,
     to_as_booking: booking.toAsBooking,
@@ -276,7 +280,7 @@ export function UkSquarePanel({
       supabase
         .from("uk_square_bookings")
         .select(
-          "id, sl_no, dob, client_name, site_no, price, sqft, facing, realtors, to_as_booking, others, mr_d_kantha, total, d_kantha, bsp, remarks, status",
+          "id, sl_no, dob, client_name, site_no, price, sqft, sr_value, facing, realtors, to_as_booking, others, mr_d_kantha, total, d_kantha, bsp, remarks, status",
         )
         .order("sl_no", { ascending: true }),
       supabase.from("uk_square_hidden_sl_nos").select("sl_no"),
@@ -771,9 +775,9 @@ export function UkSquarePanel({
     let n = 0;
     for (const row of allBookings) {
       const st = agreements.get(row.slNo);
-      if (st?.registeredOn) continue;
-      const win = getAgreementWindow(row.dob || "");
-      if (win?.overdue) n += 1;
+      if (st?.status !== "approved" || st.registeredOn) continue;
+      const cd = getAgreementCountdown(st.agreementDate, row.dob || "");
+      if (cd?.overdue) n += 1;
     }
     return n;
   }, [allBookings, agreements]);
@@ -849,6 +853,7 @@ export function UkSquarePanel({
             site_no: payload.site_no,
             price: payload.price,
             sqft: payload.sqft,
+            sr_value: payload.sr_value,
             facing: payload.facing,
             realtors: payload.realtors,
           })
@@ -980,6 +985,7 @@ export function UkSquarePanel({
                         p_booking_sl_no: detail.slNo,
                         p_site_no: detail.siteNo,
                         p_booking_dob: bookingDob,
+                        p_agreement_date: todayBookDate(),
                       },
                     );
                     if (error) throw new Error(error.message);
@@ -1062,35 +1068,76 @@ export function UkSquarePanel({
                 }
               : undefined
           }
-          onCancelForReplacement={
+          onCancelSite={
             isBoss
-              ? async () => {
-                  if (
-                    !window.confirm(
-                      `Cancel Site ${detail.siteNo || detail.slNo} for replacement?\n\nYou will enter a new site number, price, and sqft.`,
-                    )
-                  ) {
-                    return;
-                  }
+              ? async (remarks) => {
                   setBusy(true);
                   try {
-                    const { error } = await supabase.rpc(
-                      "cancel_uk_square_agreement_for_replacement",
+                    const { error } = await supabase.rpc("cancel_uk_square_site", {
+                      p_booking_sl_no: detail.slNo,
+                      p_site_no: detail.siteNo,
+                      p_remarks: remarks,
+                    });
+                    if (error) throw new Error(error.message);
+                    await loadBookings();
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error ? e.message : "Could not cancel site.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+          onSwitchSite={
+            isBoss
+              ? async (newSiteNo, remarks) => {
+                  setBusy(true);
+                  try {
+                    const next = newSiteNo.trim();
+                    const taken = allBookings.find(
+                      (r) =>
+                        r.slNo !== detail.slNo &&
+                        r.siteNo.trim().toLowerCase() === next.toLowerCase(),
+                    );
+                    if (taken) {
+                      throw new Error(
+                        `Site ${next} already belongs to Sl ${taken.slNo} (${taken.clientName}).`,
+                      );
+                    }
+                    const { data, error } = await supabase.rpc(
+                      "switch_uk_square_site",
                       {
                         p_booking_sl_no: detail.slNo,
-                        p_site_no: detail.siteNo,
-                        p_replaced_site_no: detail.siteNo,
+                        p_new_site_no: next,
+                        p_remarks: remarks,
                       },
                     );
                     if (error) throw new Error(error.message);
+                    if (data === "needs_booking") {
+                      const {
+                        data: { user },
+                      } = await supabase.auth.getUser();
+                      const payload = bookingPayload(
+                        { ...detail, siteNo: next, remarks: remarks || detail.remarks },
+                        user?.id ?? null,
+                        detail.status === "pending" ? "pending" : "approved",
+                      );
+                      const { error: insertError } = await supabase
+                        .from("uk_square_bookings")
+                        .insert(payload);
+                      if (insertError) throw new Error(insertError.message);
+                    }
                     await loadBookings();
-                    setEditing(detail);
-                    setDetail(null);
+                    setDetail((prev) =>
+                      prev && prev.slNo === detail.slNo
+                        ? { ...prev, siteNo: next }
+                        : prev,
+                    );
                   } catch (e) {
                     window.alert(
-                      e instanceof Error
-                        ? e.message
-                        : "Could not cancel for replacement.",
+                      e instanceof Error ? e.message : "Could not switch site.",
                     );
                   } finally {
                     setBusy(false);
@@ -1174,13 +1221,12 @@ export function UkSquarePanel({
                 {UK_SQUARE_TITLE}
               </h2>
               <p className="mt-1 text-sm tabular-nums" style={{ color: "var(--ink-muted)" }}>
-                {`${rows.length} site${rows.length === 1 ? "" : "s"}${
-                  filtersActive || query.trim() ? " shown" : ""
-                }${
-                  pendingCount > 0
-                    ? ` · ${pendingCount} awaiting Boss approval`
-                    : ""
-                }`}
+                {filtersActive || query.trim()
+                  ? `${rows.length} of ${allBookings.length} sites shown`
+                  : `Total sites · ${allBookings.length}`
+                }{pendingCount > 0
+                  ? ` · ${pendingCount} awaiting Boss approval`
+                  : ""}
               </p>
             </div>
           </div>
@@ -1375,7 +1421,7 @@ export function UkSquarePanel({
               ) : null}
               {overdueRegCount > 0 ? (
                 <p className="mt-2 text-[11px]" style={{ color: "var(--ink-muted)" }}>
-                  Overdue = booking date + {AGREEMENT_LIFE_DAYS} days passed and Reg still open.
+                  Overdue = Agreement done + {AGREEMENT_LIFE_DAYS} days passed and Reg still open.
                 </p>
               ) : null}
             </div>
@@ -1970,7 +2016,10 @@ export function UkSquarePanel({
                 <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Sqft
                 </th>
-                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide">
+                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  SR
+                </th>
+                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Facing
                 </th>
                 <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide">
@@ -2010,7 +2059,7 @@ export function UkSquarePanel({
               {rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={showActions ? 16 : 15}
+                    colSpan={showActions ? 17 : 16}
                     className="px-6 py-14 text-center"
                   >
                     <p className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
@@ -2145,7 +2194,10 @@ export function UkSquarePanel({
                     <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
                       {row.sqft == null ? "—" : row.sqft}
                     </td>
-                    <td className="px-3 py-3">{row.facing || "—"}</td>
+                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
+                      {row.srValue ?? 1200}
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap">{row.facing || "—"}</td>
                     <td className="px-3 py-3">{row.realtors || "—"}</td>
                     <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.toAsBooking)}
@@ -2306,6 +2358,7 @@ export function UkSquarePanel({
                       maximumFractionDigits: 0,
                     }).format(sheetTotals.sqft)}
                   </td>
+                  <td className="px-3 py-2.5" />
                   <td className="px-3 py-2.5" />
                   <td className="px-3 py-2.5" />
                   <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">

@@ -180,7 +180,7 @@ function todayInCashbookTz(todayIso?: string): string {
   }).format(new Date());
 }
 
-/** 45-day registration window starting on the booking DOB. */
+/** Legacy 45-day window from booking DOB (used only before Agreement done). */
 export function getAgreementWindow(
   dob: string,
   todayIso?: string,
@@ -201,7 +201,7 @@ export function getAgreementWindow(
 /**
  * 45-day countdown from Agreement done date (falls back to booking DOB).
  * Progress is 0 at the start date and 1 at/after the deadline.
- * Runs until Reg is marked done.
+ * UI should hide this once Reg is marked done.
  */
 export function getAgreementCountdown(
   startDate: string | null | undefined,

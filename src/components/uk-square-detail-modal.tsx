@@ -43,7 +43,10 @@ type Props = {
   /** Boss only: approve final Reg stage with registration date. */
   onSetRegistration?: (registeredOn: string) => void | Promise<void>;
   onSetAgreementNotDone?: () => void | Promise<void>;
-  onCancelForReplacement?: () => void | Promise<void>;
+  /** Boss: cancel site with required remarks (long-press confirm in UI). */
+  onCancelSite?: (remarks: string) => void | Promise<void>;
+  /** Boss: move all amounts to a new site number. */
+  onSwitchSite?: (newSiteNo: string, remarks: string) => void | Promise<void>;
   /** Boss: mark Katha received (pass received-on date) or clear it. */
   onSetKathaReceived?: (
     received: boolean,
@@ -117,7 +120,8 @@ export function UkSquareDetailModal({
   onApproveAgreement,
   onSetRegistration,
   onSetAgreementNotDone,
-  onCancelForReplacement,
+  onCancelSite,
+  onSwitchSite,
   onSetKathaReceived,
 }: Props) {
   const supabase = useMemo(() => createClient(), []);
@@ -128,6 +132,15 @@ export function UkSquareDetailModal({
   const [registeredOn, setRegisteredOn] = useState(
     () => agreementRegisteredOn || todayBookDate(),
   );
+  const [siteAction, setSiteAction] = useState<"cancel" | "switch" | null>(null);
+  const [cancelRemarks, setCancelRemarks] = useState("");
+  const [switchSiteNo, setSwitchSiteNo] = useState("");
+  const [switchRemarks, setSwitchRemarks] = useState("");
+  const [cancelHoldProgress, setCancelHoldProgress] = useState(0);
+  const cancelHoldStartRef = useRef<number | null>(null);
+  const cancelHoldFrameRef = useRef<number | null>(null);
+  const cancelHoldDoneRef = useRef(false);
+  const CANCEL_HOLD_MS = 3000;
   const [kathaOn, setKathaOn] = useState(
     () => kathaReceivedOn || todayBookDate(),
   );
@@ -281,16 +294,19 @@ export function UkSquareDetailModal({
     booking.dob,
   ]);
   const agreementWindow = useMemo(() => {
-    if (agreementCountdown) {
-      return {
-        bookingIso: agreementCountdown.startIso,
-        deadlineIso: agreementCountdown.deadlineIso,
-        daysLeft: agreementCountdown.daysLeft,
-        overdue: agreementCountdown.overdue,
-      };
+    if (agreementApproved) {
+      const cd = getAgreementCountdown(agreementDate, booking.dob || "");
+      if (cd) {
+        return {
+          bookingIso: cd.startIso,
+          deadlineIso: cd.deadlineIso,
+          daysLeft: cd.daysLeft,
+          overdue: cd.overdue,
+        };
+      }
     }
     return getAgreementWindow(booking.dob || "");
-  }, [agreementCountdown, booking.dob]);
+  }, [agreementApproved, agreementDate, booking.dob]);
   const registrationValid = isValidAgreementRegistrationDate(
     countdownStart || booking.dob || "",
     registeredOn,
@@ -426,8 +442,95 @@ export function UkSquareDetailModal({
     clearKathaHold();
   }
 
+  function clearCancelHold() {
+    if (cancelHoldFrameRef.current !== null) {
+      cancelAnimationFrame(cancelHoldFrameRef.current);
+      cancelHoldFrameRef.current = null;
+    }
+    cancelHoldStartRef.current = null;
+    setCancelHoldProgress(0);
+  }
+
+  function tickCancelHold(now: number) {
+    const start = cancelHoldStartRef.current;
+    if (start === null) return;
+    const elapsed = now - start;
+    setCancelHoldProgress(Math.min(1, elapsed / CANCEL_HOLD_MS));
+    if (elapsed >= CANCEL_HOLD_MS) {
+      if (!cancelHoldDoneRef.current) {
+        cancelHoldDoneRef.current = true;
+        clearCancelHold();
+        setSiteAction("cancel");
+        setSwitchSiteNo("");
+      }
+      return;
+    }
+    cancelHoldFrameRef.current = requestAnimationFrame(tickCancelHold);
+  }
+
+  function startCancelHold(e: React.PointerEvent) {
+    if (!isBoss || busy || agreementCancelled || !onCancelSite) return;
+    e.preventDefault();
+    cancelHoldDoneRef.current = false;
+    cancelHoldStartRef.current = performance.now();
+    setCancelHoldProgress(0);
+    cancelHoldFrameRef.current = requestAnimationFrame(tickCancelHold);
+  }
+
+  function endCancelHold() {
+    if (cancelHoldDoneRef.current) return;
+    if (cancelHoldStartRef.current === null) return;
+    clearCancelHold();
+  }
+
+  async function submitCancelSite() {
+    if (!onCancelSite || busy) return;
+    const remarks = cancelRemarks.trim();
+    if (!remarks) {
+      window.alert("Enter remarks to cancel this site.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Cancel Site ${booking.siteNo || booking.slNo}?\n\nRemarks: ${remarks}`,
+      )
+    ) {
+      return;
+    }
+    await onCancelSite(remarks);
+    setSiteAction(null);
+    setCancelRemarks("");
+  }
+
+  async function submitSwitchSite() {
+    if (!onSwitchSite || busy) return;
+    const next = switchSiteNo.trim();
+    if (!next) {
+      window.alert("Enter the new site number.");
+      return;
+    }
+    if (next === (booking.siteNo || "").trim()) {
+      window.alert("New site number must be different.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Switch Site ${booking.siteNo || booking.slNo} → ${next}?\n\nAll dated amounts on this booking will move to the new site.`,
+      )
+    ) {
+      return;
+    }
+    await onSwitchSite(next, switchRemarks.trim());
+    setSiteAction(null);
+    setSwitchSiteNo("");
+    setSwitchRemarks("");
+  }
+
   useEffect(() => {
-    return () => clearKathaHold();
+    return () => {
+      clearKathaHold();
+      clearCancelHold();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- unmount cleanup only
   }, []);
 
@@ -627,9 +730,36 @@ export function UkSquareDetailModal({
           <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
             Sl {booking.slNo}
             {booking.dob ? ` · DOB ${booking.dob}` : ""}
-            {booking.facing ? ` · ${booking.facing}` : ""}
             {booking.realtors ? ` · ${booking.realtors}` : ""}
           </p>
+          <div className="mt-3 grid max-w-md grid-cols-3 gap-2">
+            {(
+              [
+                { label: "Price", value: booking.price ?? "—", tabular: true },
+                { label: "SR value", value: booking.srValue ?? 1200, tabular: true },
+                { label: "Facing", value: booking.facing || "—", tabular: false },
+              ] as const
+            ).map((item) => (
+              <div
+                key={item.label}
+                className="rounded-xl border px-3 py-2.5"
+                style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+              >
+                <p
+                  className="text-[10px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--ink-muted)" }}
+                >
+                  {item.label}
+                </p>
+                <p
+                  className={`mt-0.5 text-base font-semibold${item.tabular ? " tabular-nums" : ""}`}
+                  style={{ fontFamily: "var(--font-display)" }}
+                >
+                  {item.value}
+                </p>
+              </div>
+            ))}
+          </div>
           {bookingPending ? (
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <span
@@ -673,11 +803,7 @@ export function UkSquareDetailModal({
         </div>
         <div className="w-full max-w-[17.5rem] shrink-0">
           {(() => {
-            const windowDays = agreementCountdown
-              ? agreementCountdown.overdue
-                ? 0
-                : Math.max(0, agreementCountdown.daysLeft)
-              : null;
+            const daysUntilReg = agreementCountdown?.daysLeft ?? null;
             const canUpdateAgreement =
               Boolean(
                 onApproveAgreement &&
@@ -755,7 +881,7 @@ export function UkSquareDetailModal({
                 style={{ borderColor: "var(--line)", background: "var(--panel)" }}
               >
                 <div
-                  className="space-y-2 px-3 py-2"
+                  className="px-3 py-2"
                   style={{ borderBottom: "1px solid var(--line)" }}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -777,6 +903,21 @@ export function UkSquareDetailModal({
                           ← Katha
                         </button>
                       ) : null}
+                      {daysUntilReg != null ? (
+                        <p
+                          className="text-[11px] font-semibold tabular-nums"
+                          style={{
+                            color: daysUntilReg < 0
+                              ? "var(--danger)"
+                              : "var(--ink-muted)",
+                          }}
+                          title={`Agreement ${formatDisplayDate(agreementCountdown!.startIso)} → Reg by ${formatDisplayDate(agreementCountdown!.deadlineIso)}`}
+                        >
+                          {`${daysUntilReg} day${
+                            Math.abs(daysUntilReg) === 1 ? "" : "s"
+                          }`}
+                        </p>
+                      ) : null}
                       <p className="text-[11px] tabular-nums" style={{ color: "var(--ink-muted)" }}>
                         Step{" "}
                         {shownStatusStage === "agreement"
@@ -789,50 +930,26 @@ export function UkSquareDetailModal({
                     </div>
                   </div>
                   {agreementCountdown ? (
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <p
-                          className="text-[10px] font-medium"
-                          style={{
-                            color: agreementCountdown.overdue
-                              ? "var(--danger)"
-                              : "var(--ink-muted)",
-                          }}
-                          title={`From ${formatDisplayDate(agreementCountdown.startIso)} to ${formatDisplayDate(agreementCountdown.deadlineIso)}`}
-                        >
-                          Reg window · until {formatDisplayDate(agreementCountdown.deadlineIso)}
-                        </p>
-                        <p
-                          className="text-[11px] font-semibold tabular-nums"
-                          style={{
-                            color: agreementCountdown.overdue
-                              ? "var(--danger)"
-                              : "var(--ink-muted)",
-                          }}
-                        >
-                          {windowDays}/{AGREEMENT_LIFE_DAYS} days left
-                        </p>
-                      </div>
+                    <span
+                      className="mt-1.5 block h-1.5 overflow-hidden rounded-full"
+                      style={{ background: "var(--bg-deep)" }}
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={countdownPct}
+                      aria-label="Registration countdown from Agreement done"
+                      title={`Until ${formatDisplayDate(agreementCountdown.deadlineIso)}`}
+                    >
                       <span
-                        className="mt-1.5 block h-1.5 overflow-hidden rounded-full"
-                        style={{ background: "var(--bg-deep)" }}
-                        role="progressbar"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={countdownPct}
-                        aria-label="Registration countdown from Agreement done"
-                      >
-                        <span
-                          className="block h-full rounded-full"
-                          style={{
-                            width: `${countdownPct}%`,
-                            background: agreementCountdown.overdue
-                              ? "var(--danger)"
-                              : "var(--accent)",
-                          }}
-                        />
-                      </span>
-                    </div>
+                        className="block h-full rounded-full"
+                        style={{
+                          width: `${countdownPct}%`,
+                          background: agreementCountdown.overdue
+                            ? "var(--danger)"
+                            : "var(--accent)",
+                        }}
+                      />
+                    </span>
                   ) : null}
                 </div>
 
@@ -859,63 +976,24 @@ export function UkSquareDetailModal({
                           {agreementApproved ? "✓" : "1"}
                         </span>
                         <span className="min-w-0 flex-1">
-                          <span className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
-                              Agreement
-                            </span>
-                            {windowDays != null && !agreementApproved && !agreementCancelled ? (
-                              <span
-                                className="shrink-0 text-[11px] font-semibold tabular-nums"
-                                style={{
-                                  color: agreementCountdown?.overdue
-                                    ? "var(--danger)"
-                                    : "var(--ink-muted)",
-                                }}
-                                title={
-                                  agreementCountdown
-                                    ? `From ${formatDisplayDate(agreementCountdown.startIso)} to ${formatDisplayDate(agreementCountdown.deadlineIso)}`
-                                    : undefined
-                                }
-                              >
-                                {windowDays}/{AGREEMENT_LIFE_DAYS} days left
+                          <span className="block text-[10px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+                            Agreement
+                          </span>
+                          <span
+                            className="mt-0.5 block text-sm font-semibold leading-tight"
+                            style={{ color: agreeTone.color }}
+                          >
+                            {!agreementApproved && !agreementCancelled
+                              ? agreementAmountsReady
+                                ? "Not done"
+                                : "Needs ₹5L Kantha (W+Cash)"
+                              : agreeLabel}
+                            {agreementApproved && agreementDate ? (
+                              <span className="mt-0.5 block text-[11px] font-medium tabular-nums" style={{ color: "var(--ink-muted)" }}>
+                                {formatDisplayDate(agreementDate)}
                               </span>
                             ) : null}
                           </span>
-                          {!agreementApproved && !agreementCancelled ? (
-                            <span className="mt-1.5 block">
-                              <span
-                                className="block h-1.5 overflow-hidden rounded-full"
-                                style={{ background: "var(--bg-deep)" }}
-                                role="progressbar"
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-valuenow={countdownPct}
-                                aria-label="Agreement countdown"
-                              >
-                                <span
-                                  className="block h-full rounded-full"
-                                  style={{
-                                    width: `${countdownPct}%`,
-                                    background: agreementCountdown?.overdue
-                                      ? "var(--danger)"
-                                      : "var(--accent)",
-                                  }}
-                                />
-                              </span>
-                              <span className="mt-1 block text-[11px]" style={{ color: "var(--ink-muted)" }}>
-                                {agreementDate
-                                  ? `Agreement ${formatDisplayDate(agreementDate)}`
-                                  : "Not done"}
-                              </span>
-                            </span>
-                          ) : (
-                            <span
-                              className="mt-0.5 block text-sm font-semibold leading-tight"
-                              style={{ color: agreeTone.color }}
-                            >
-                              {agreeLabel}
-                            </span>
-                          )}
                         </span>
                       </button>
                     ) : (
@@ -941,60 +1019,21 @@ export function UkSquareDetailModal({
                           {agreementApproved ? "✓" : "1"}
                         </span>
                         <span className="min-w-0 flex-1">
-                          <span className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
-                              Agreement
-                            </span>
-                            {windowDays != null && !agreementApproved && !agreementCancelled ? (
-                              <span
-                                className="shrink-0 text-[11px] font-semibold tabular-nums"
-                                style={{
-                                  color: agreementCountdown?.overdue
-                                    ? "var(--danger)"
-                                    : "var(--ink-muted)",
-                                }}
-                              >
-                                {windowDays}/{AGREEMENT_LIFE_DAYS} days left
+                          <span className="block text-[10px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
+                            Agreement
+                          </span>
+                          <span
+                            className="mt-0.5 block text-sm font-semibold leading-tight"
+                            style={{ color: agreeTone.color }}
+                          >
+                            {agreeLabel}
+                            {agreementApproved ? " · tap for Katha" : ""}
+                            {agreementApproved && agreementDate ? (
+                              <span className="mt-0.5 block text-[11px] font-medium tabular-nums" style={{ color: "var(--ink-muted)" }}>
+                                {formatDisplayDate(agreementDate)}
                               </span>
                             ) : null}
                           </span>
-                          {!agreementApproved && !agreementCancelled ? (
-                            <span className="mt-1.5 block">
-                              <span
-                                className="block h-1.5 overflow-hidden rounded-full"
-                                style={{ background: "var(--bg-deep)" }}
-                                role="progressbar"
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-valuenow={countdownPct}
-                              >
-                                <span
-                                  className="block h-full rounded-full"
-                                  style={{
-                                    width: `${countdownPct}%`,
-                                    background: agreementCountdown?.overdue
-                                      ? "var(--danger)"
-                                      : "var(--accent)",
-                                  }}
-                                />
-                              </span>
-                              <span className="mt-1 block text-[11px]" style={{ color: "var(--ink-muted)" }}>
-                                {agreementDate
-                                  ? `Agreement ${formatDisplayDate(agreementDate)}`
-                                  : agreementAmountsReady
-                                    ? "Not done"
-                                    : "Needs ₹5L Kantha (W+Cash)"}
-                              </span>
-                            </span>
-                          ) : (
-                            <span
-                              className="mt-0.5 block text-sm font-semibold leading-tight"
-                              style={{ color: agreeTone.color }}
-                            >
-                              {agreeLabel}
-                              {agreementApproved ? " · tap for Katha" : ""}
-                            </span>
-                          )}
                         </span>
                       </button>
                     )}
@@ -1285,21 +1324,7 @@ export function UkSquareDetailModal({
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div
-          className="rounded-2xl border p-4"
-          style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-        >
-          <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
-            Price / sqft
-          </p>
-          <p
-            className="mt-1 text-2xl font-semibold tabular-nums"
-            style={{ fontFamily: "var(--font-display)" }}
-          >
-            {booking.price ?? "—"}
-          </p>
-        </div>
+      <div className="grid gap-3 sm:grid-cols-2">
         <div
           className="rounded-2xl border p-4"
           style={{ borderColor: "var(--line)", background: "var(--panel)" }}
@@ -1312,20 +1337,6 @@ export function UkSquareDetailModal({
             style={{ fontFamily: "var(--font-display)" }}
           >
             {booking.sqft ?? "—"}
-          </p>
-        </div>
-        <div
-          className="rounded-2xl border p-4"
-          style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-        >
-          <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
-            Facing
-          </p>
-          <p
-            className="mt-1 text-2xl font-semibold"
-            style={{ fontFamily: "var(--font-display)" }}
-          >
-            {booking.facing || "—"}
           </p>
         </div>
         <div
@@ -1477,6 +1488,189 @@ export function UkSquareDetailModal({
             </tbody>
           </table>
         </div>
+        {isBoss && (onCancelSite || onSwitchSite) ? (
+          <div
+            className="space-y-3 border-t px-4 py-3.5"
+            style={{ borderColor: "var(--line)" }}
+          >
+            {agreementCancelled ? (
+              <p className="text-sm font-medium" style={{ color: "var(--danger)" }}>
+                This site is cancelled.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {onCancelSite ? (
+                  <button
+                    type="button"
+                    disabled={busy || siteAction === "cancel"}
+                    onPointerDown={startCancelHold}
+                    onPointerUp={endCancelHold}
+                    onPointerLeave={endCancelHold}
+                    onPointerCancel={endCancelHold}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="relative overflow-hidden rounded-lg border px-3 py-2 text-sm font-semibold select-none touch-none disabled:opacity-50"
+                    style={{
+                      borderColor: "var(--danger)",
+                      color: "var(--danger)",
+                      background: "#fff",
+                    }}
+                    title="Hold 3 seconds to cancel this site"
+                  >
+                    {cancelHoldProgress > 0 ? (
+                      <span
+                        className="pointer-events-none absolute inset-y-0 left-0 opacity-25"
+                        style={{
+                          width: `${Math.round(cancelHoldProgress * 100)}%`,
+                          background: "var(--danger)",
+                        }}
+                        aria-hidden
+                      />
+                    ) : null}
+                    <span className="relative">
+                      {cancelHoldProgress > 0
+                        ? "Keep holding…"
+                        : "Hold to cancel site"}
+                    </span>
+                  </button>
+                ) : null}
+                {onSwitchSite ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setSiteAction((prev) =>
+                        prev === "switch" ? null : "switch",
+                      );
+                      setCancelRemarks("");
+                      setSwitchSiteNo(booking.siteNo || "");
+                    }}
+                    className="rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50"
+                    style={{
+                      borderColor: "var(--line)",
+                      color: "var(--ink)",
+                      background: siteAction === "switch" ? "var(--bg-deep)" : "#fff",
+                    }}
+                  >
+                    {siteAction === "switch" ? "Close switch" : "Switch site"}
+                  </button>
+                ) : null}
+              </div>
+            )}
+
+            {siteAction === "cancel" && onCancelSite && !agreementCancelled ? (
+              <div className="space-y-2 rounded-xl border p-3" style={{ borderColor: "var(--line)" }}>
+                <p className="text-sm font-semibold" style={{ color: "var(--danger)" }}>
+                  Cancel site {booking.siteNo || booking.slNo}
+                </p>
+                <label className="block text-xs font-semibold" style={{ color: "var(--ink-muted)" }}>
+                  Remarks (required)
+                  <textarea
+                    value={cancelRemarks}
+                    onChange={(e) => setCancelRemarks(e.target.value)}
+                    rows={3}
+                    disabled={busy}
+                    className="mt-1 block w-full rounded-md border px-3 py-2 text-sm"
+                    style={{
+                      borderColor: "var(--line)",
+                      background: "var(--bg-deep)",
+                      color: "var(--ink)",
+                    }}
+                    placeholder="Why is this site being cancelled?"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || !cancelRemarks.trim()}
+                    onClick={() => void submitCancelSite()}
+                    className="rounded-md px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                    style={{ background: "var(--danger)" }}
+                  >
+                    Confirm cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setSiteAction(null);
+                      setCancelRemarks("");
+                    }}
+                    className="rounded-md border px-3 py-2 text-sm font-semibold disabled:opacity-50"
+                    style={{ borderColor: "var(--line)", background: "#fff" }}
+                  >
+                    Back
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {siteAction === "switch" && onSwitchSite && !agreementCancelled ? (
+              <div className="space-y-2 rounded-xl border p-3" style={{ borderColor: "var(--line)" }}>
+                <p className="text-sm font-semibold">
+                  Switch site {booking.siteNo || booking.slNo}
+                </p>
+                <p className="text-xs" style={{ color: "var(--ink-muted)" }}>
+                  Moves every dated amount on this booking to the new site number.
+                </p>
+                <label className="block text-xs font-semibold" style={{ color: "var(--ink-muted)" }}>
+                  New site number
+                  <input
+                    type="text"
+                    value={switchSiteNo}
+                    onChange={(e) => setSwitchSiteNo(e.target.value)}
+                    disabled={busy}
+                    className="mt-1 block w-full rounded-md border px-3 py-2 text-sm"
+                    style={{
+                      borderColor: "var(--line)",
+                      background: "var(--bg-deep)",
+                      color: "var(--ink)",
+                    }}
+                    placeholder="e.g. 240"
+                  />
+                </label>
+                <label className="block text-xs font-semibold" style={{ color: "var(--ink-muted)" }}>
+                  Remarks (optional)
+                  <textarea
+                    value={switchRemarks}
+                    onChange={(e) => setSwitchRemarks(e.target.value)}
+                    rows={2}
+                    disabled={busy}
+                    className="mt-1 block w-full rounded-md border px-3 py-2 text-sm"
+                    style={{
+                      borderColor: "var(--line)",
+                      background: "var(--bg-deep)",
+                      color: "var(--ink)",
+                    }}
+                    placeholder="Why is the site number changing?"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || !switchSiteNo.trim()}
+                    onClick={() => void submitSwitchSite()}
+                    className="rounded-md px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                    style={{ background: "var(--accent)" }}
+                  >
+                    Move amounts to new site
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setSiteAction(null);
+                      setSwitchRemarks("");
+                    }}
+                    className="rounded-md border px-3 py-2 text-sm font-semibold disabled:opacity-50"
+                    style={{ borderColor: "var(--line)", background: "#fff" }}
+                  >
+                    Back
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div>
