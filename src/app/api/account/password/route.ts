@@ -4,7 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
 export async function POST(request: Request) {
-  let body: { password?: string; currentPassword?: string };
+  let body: { password?: string };
   try {
     body = await request.json();
   } catch {
@@ -12,14 +12,6 @@ export async function POST(request: Request) {
   }
 
   const password = (body.password ?? "").trim();
-  const currentPassword = (body.currentPassword ?? "").trim();
-
-  if (!currentPassword) {
-    return NextResponse.json(
-      { error: "Current password is required" },
-      { status: 400 },
-    );
-  }
 
   const policyError = validatePassword(password);
   if (policyError) {
@@ -33,19 +25,8 @@ export async function POST(request: Request) {
       error: userError,
     } = await supabase.auth.getUser();
 
-    if (userError || !user?.email) {
+    if (userError || !user) {
       return NextResponse.json({ error: "Not signed in" }, { status: 401 });
-    }
-
-    const { error: verifyError } = await supabase.auth.signInWithPassword({
-      email: user.email,
-      password: currentPassword,
-    });
-    if (verifyError) {
-      return NextResponse.json(
-        { error: "Current password is incorrect" },
-        { status: 401 },
-      );
     }
 
     const admin = createAdminClient();

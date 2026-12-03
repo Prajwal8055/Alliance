@@ -61,11 +61,6 @@ export const UK_SQUARE_PAYMENT_CATEGORIES: {
     label: "Reg cash",
     note: "Registration cash",
   },
-  {
-    key: "reg_w",
-    label: "Reg W",
-    note: "Registration W",
-  },
 ];
 
 /** Heads that accept dated payment lines. */
@@ -244,6 +239,9 @@ export function categoryMeta(key: UkSquarePaymentCategory) {
   if (key === "reg_amount") {
     return { key, label: "Reg amount", note: "Legacy registration amount" };
   }
+  if (key === "reg_w") {
+    return { key, label: "Reg W", note: "Legacy registration W" };
+  }
   return (
     UK_SQUARE_PAYMENT_CATEGORIES.find((c) => c.key === key) ?? {
       key,
@@ -267,6 +265,25 @@ export function formatEntryDate(iso: string): string {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || "—";
   const [y, m, d] = iso.split("-");
   return `${d}.${m}.${y}`;
+}
+
+/** Age in full years from a birth date (ISO or dd.mm.yyyy). */
+export function ageFromBirthDate(
+  birthDate: string,
+  now = new Date(),
+): number | null {
+  const iso = dobToIsoDate(birthDate);
+  if (!iso) return null;
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return null;
+  const birth = new Date(y, m - 1, d);
+  if (Number.isNaN(birth.getTime())) return null;
+  let age = now.getFullYear() - y;
+  const month = now.getMonth() + 1;
+  const day = now.getDate();
+  if (month < m || (month === m && day < d)) age -= 1;
+  if (age < 0 || age > 150) return null;
+  return age;
 }
 
 /** Sheet seed lines (ensure_uk_square_seed_payment) use empty notes + booking DOB. */

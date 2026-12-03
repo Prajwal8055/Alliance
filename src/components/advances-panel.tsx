@@ -128,8 +128,7 @@ export function AdvancesPanel({
               setFormOpen(true);
               setError(null);
             }}
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-2xl font-semibold leading-none text-white"
-            style={{ background: "var(--accent)" }}
+            className="app-btn app-btn-primary inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] p-0 text-2xl font-semibold leading-none"
           >
             +
           </button>
@@ -139,8 +138,7 @@ export function AdvancesPanel({
       {formOpen && canCreate ? (
         <form
           onSubmit={submit}
-          className="mb-5 grid gap-3 rounded-xl border p-4 md:grid-cols-[1.4fr_0.8fr_auto]"
-          style={{ borderColor: "var(--line)", background: "#fff" }}
+          className="app-card mb-5 grid gap-3 p-4 md:grid-cols-[1.4fr_0.8fr_auto]"
         >
           <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
             Name of the person
@@ -149,7 +147,7 @@ export function AdvancesPanel({
               list={nameListId}
               value={personName}
               onChange={(e) => setPersonName(e.target.value)}
-              className="rounded-md border px-3 py-2 text-sm"
+              className="app-input text-sm"
               style={{ borderColor: "var(--line)", color: "var(--ink)" }}
               placeholder="Person name"
               autoFocus
@@ -169,7 +167,7 @@ export function AdvancesPanel({
               step="0.01"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              className="rounded-md border px-3 py-2 text-sm"
+              className="app-input text-sm"
               style={{ borderColor: "var(--line)", color: "var(--ink)" }}
             />
           </label>
@@ -177,8 +175,7 @@ export function AdvancesPanel({
             <button
               type="submit"
               disabled={saving || busy}
-              className="rounded-md px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
-              style={{ background: "var(--accent)" }}
+              className="app-btn app-btn-primary disabled:opacity-60"
             >
               Add
             </button>
@@ -188,8 +185,7 @@ export function AdvancesPanel({
                 setFormOpen(false);
                 setError(null);
               }}
-              className="rounded-md border px-3 py-2 text-sm"
-              style={{ borderColor: "var(--line)" }}
+              className="app-btn"
             >
               Cancel
             </button>
@@ -203,8 +199,8 @@ export function AdvancesPanel({
         </p>
       ) : null}
 
-      <div className="overflow-x-auto rounded-xl border" style={{ borderColor: "var(--line)", background: "#fff" }}>
-        <table className="min-w-full text-left text-sm">
+      <div className="app-card overflow-x-auto">
+        <table className="app-table min-w-full text-left text-sm">
           <thead style={{ background: "var(--bg-deep)", color: "var(--ink-muted)" }}>
             <tr>
               <th className="px-3 py-2.5 font-medium whitespace-nowrap">Sl.no</th>

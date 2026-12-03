@@ -24,6 +24,14 @@ type Props = {
   canExport?: boolean;
   /** When false, entry date is locked to the book date (non-Boss). */
   canChangeEntryDate?: boolean;
+  /** Boss may edit opening; Accounts cannot. */
+  canEditOpeningBalance?: boolean;
+  /** When false, hide add/edit/delete (e.g. Accounts on a closed day). */
+  canMutateEntries?: boolean;
+  /** Earliest selectable search date (Accounts = 2026-10-01). */
+  rangeMinDate?: string;
+  /** Latest selectable search date (Accounts = today). */
+  rangeMaxDate?: string;
   /** Secret: type KD in search, hold Filters 3s (no visible feedback until done). */
   onOpenUkSquare?: () => void;
   onApproveDay?: () => void;
@@ -144,6 +152,10 @@ export function StatementPanel({
   showUnlock,
   canExport = false,
   canChangeEntryDate = false,
+  canEditOpeningBalance = true,
+  canMutateEntries = true,
+  rangeMinDate,
+  rangeMaxDate,
   onOpenUkSquare,
   onApproveDay,
   onUnlockDay,
@@ -490,7 +502,8 @@ export function StatementPanel({
     });
   }, [statementRows, tableSearch, txFilter]);
 
-  const editable = !rangeActive;
+  const editable = !rangeActive && canMutateEntries;
+  const openingEditable = editable && canEditOpeningBalance;
 
   function openAddEntry() {
     setEditing(null);
@@ -634,15 +647,16 @@ export function StatementPanel({
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <div className="grid min-w-0 gap-3">
           <div
-            className="relative overflow-hidden rounded-2xl p-5"
+            className="relative overflow-hidden rounded-[16px] p-5"
             style={{
-              background: "linear-gradient(145deg, #d8f0e4 0%, #a8dcc8 45%, #6fbf9a 100%)",
+              background:
+                "linear-gradient(145deg, #0a7d5c 0%, var(--accent) 52%, var(--accent-dark) 100%)",
               boxShadow: "var(--shadow)",
-              color: "#000",
+              color: "#fff",
             }}
           >
             <div
-              className="pointer-events-none absolute -right-6 -top-8 h-32 w-32 rounded-full opacity-20"
+              className="pointer-events-none absolute -right-6 -top-8 h-32 w-32 rounded-full opacity-15"
               style={{ background: "#fff" }}
             />
             <div className="flex items-start justify-between gap-3">
@@ -650,13 +664,13 @@ export function StatementPanel({
                 <p className="text-[13px] font-medium" style={{ opacity: 0.85 }}>
                   Closing Balance
                 </p>
-                <p className="mt-2 text-[28px] font-bold tabular-nums leading-none tracking-tight sm:text-[34px]">
+                <p className="mt-2 text-[28px] font-semibold tabular-nums leading-none tracking-tight sm:text-[34px]">
                   {formatMoney(closing)}
                 </p>
               </div>
               <span
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                style={{ background: "rgba(0,0,0,0.08)", color: "#000" }}
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]"
+                style={{ background: "rgba(255,255,255,0.16)", color: "#fff" }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
                   <path
@@ -670,10 +684,10 @@ export function StatementPanel({
               </span>
             </div>
             {closingDeltaPct != null ? (
-              <p className="mt-3 text-[13px]" style={{ opacity: 0.9 }}>
+              <p className="mt-3 text-[13px]" style={{ opacity: 0.92 }}>
                 <span
                   className="mr-2 inline-flex rounded-full px-2 py-0.5 text-xs font-semibold"
-                  style={{ background: "rgba(0,0,0,0.1)", color: "#000" }}
+                  style={{ background: "rgba(255,255,255,0.18)", color: "#fff" }}
                 >
                   {closingDeltaPct >= 0 ? "+" : ""}
                   {closingDeltaPct.toFixed(1)}%
@@ -684,10 +698,7 @@ export function StatementPanel({
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div
-              className="min-w-0 rounded-2xl border p-4"
-              style={{ borderColor: "var(--line)", background: "var(--panel)", boxShadow: "var(--shadow)" }}
-            >
+            <div className="app-card min-w-0 p-4">
               <div className="flex items-start justify-between gap-2">
                 <p className="text-[13px] font-medium leading-snug" style={{ color: "var(--ink-muted)" }}>
                   {rangeActive ? "Period receipts (Cr)" : "Today's receipts (Cr)"}
@@ -703,10 +714,7 @@ export function StatementPanel({
               </p>
             </div>
 
-            <div
-              className="min-w-0 rounded-2xl border p-4"
-              style={{ borderColor: "var(--line)", background: "var(--panel)", boxShadow: "var(--shadow)" }}
-            >
+            <div className="app-card min-w-0 p-4">
               <div className="flex items-start justify-between gap-2">
                 <p className="text-[13px] font-medium leading-snug" style={{ color: "var(--ink-muted)" }}>
                   {rangeActive ? "Period payments + advances (Dr)" : "Today's payments + advances (Dr)"}
@@ -724,15 +732,12 @@ export function StatementPanel({
           </div>
         </div>
 
-        <div
-          className="relative min-w-0 rounded-2xl border p-4"
-          style={{ borderColor: "var(--line)", background: "var(--panel)", boxShadow: "var(--shadow)" }}
-        >
+        <div className="app-card relative min-w-0 p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-[19px] font-semibold">Cash Flow (₹)</h3>
+            <h3 className="text-[19px] font-semibold tracking-tight">Cash Flow (₹)</h3>
             <div
-              className="inline-flex rounded-lg border p-0.5 text-xs font-semibold"
-              style={{ borderColor: "var(--line)" }}
+              className="inline-flex rounded-[11px] border p-0.5 text-xs font-semibold"
+              style={{ borderColor: "var(--line)", background: "var(--bg-deep)" }}
             >
               {(["daily", "weekly", "monthly"] as const).map((mode) => (
                 <button
@@ -840,10 +845,7 @@ export function StatementPanel({
       ) : null}
 
       {/* Transactions */}
-      <div
-        className="overflow-hidden rounded-2xl border"
-        style={{ borderColor: "var(--line)", background: "var(--panel)", boxShadow: "var(--shadow)" }}
-      >
+      <div className="app-card overflow-hidden">
         <div
           className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5"
           style={{ borderColor: "var(--line)" }}
@@ -856,6 +858,8 @@ export function StatementPanel({
             <input
               type="date"
               value={rangeFrom}
+              min={rangeMinDate}
+              max={rangeMaxDate}
               disabled={dayActionBusy}
               onChange={(e) => onRangeFromChange(e.target.value)}
               className="rounded-lg border px-2.5 py-1.5 text-sm disabled:opacity-60"
@@ -866,6 +870,7 @@ export function StatementPanel({
               type="date"
               value={rangeTo}
               min={rangeFrom}
+              max={rangeMaxDate}
               disabled={dayActionBusy}
               onChange={(e) => onRangeToChange(e.target.value)}
               className="rounded-lg border px-2.5 py-1.5 text-sm disabled:opacity-60"
@@ -1035,7 +1040,7 @@ export function StatementPanel({
                 <td className="px-3 py-3 text-right">—</td>
                 <td className="px-3 py-3 text-right font-semibold tabular-nums">{formatMoney(opening)}</td>
                 <td className="px-3 py-3">
-                  {editable ? (
+                  {openingEditable ? (
                     <button
                       type="button"
                       disabled={busy || dayActionBusy}
@@ -1256,7 +1261,7 @@ export function StatementPanel({
                   className="pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-75"
                   style={{
                     width: `${progress * 100}%`,
-                    background: "linear-gradient(90deg, var(--accent-soft), #b8e0ce)",
+                    background: "linear-gradient(90deg, var(--accent-soft), color-mix(in srgb, var(--accent) 35%, white))",
                   }}
                 />
                 <span className="relative z-[1] inline-flex items-center justify-center gap-2">
@@ -1303,7 +1308,7 @@ export function StatementPanel({
         </div>
       ) : null}
 
-      {openingEditOpen && editable ? (
+      {openingEditOpen && openingEditable ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
           role="dialog"

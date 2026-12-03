@@ -1,14 +1,23 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import type { UkSquareBooking } from "@/lib/uk-square-data";
-import { dobToIsoDate } from "@/lib/uk-square-payments";
+import { useEffect, useMemo, useState } from "react";
+import { SearchableSelect } from "@/components/searchable-select";
+import {
+  UK_SQUARE_BOOKINGS,
+  UK_SQUARE_REFERENCE_OPTIONS,
+  type UkSquareBooking,
+} from "@/lib/uk-square-data";
+import type { UkProjectSite } from "@/lib/uk-projects";
+import { ageFromBirthDate, dobToIsoDate } from "@/lib/uk-square-payments";
 
 type Props = {
   nextSlNo: number;
   /** When set, modal edits this booking (keeps slNo). */
   initial?: UkSquareBooking | null;
   busy?: boolean;
+  isBoss?: boolean;
+  /** CDR sites for autofill (facing / sqft / price / SR). */
+  cdrSites?: UkProjectSite[];
   onClose: () => void;
   onSave: (booking: UkSquareBooking) => Promise<void>;
 };
@@ -16,9 +25,15 @@ type Props = {
 type Draft = {
   dob: string;
   clientName: string;
+  phone: string;
+  reference: string;
+  address: string;
+  birthDate: string;
   siteNo: string;
   facing: string;
   realtors: string;
+  realtorCommission: string;
+  commissionRemarks: string;
   price: string;
   sqft: string;
   srValue: string;
@@ -28,6 +43,8 @@ type Draft = {
   dKanthaCash: string;
   remarks: string;
 };
+
+type Step = 1 | 2 | 3 | 4;
 
 function todayIso(): string {
   const now = new Date();
@@ -40,9 +57,15 @@ function todayIso(): string {
 const emptyDraft = (): Draft => ({
   dob: todayIso(),
   clientName: "",
+  phone: "",
+  reference: "",
+  address: "",
+  birthDate: "",
   siteNo: "",
   facing: "",
   realtors: "",
+  realtorCommission: "",
+  commissionRemarks: "",
   price: "",
   sqft: "",
   srValue: "1200",
@@ -62,9 +85,15 @@ function bookingToDraft(b: UkSquareBooking): Draft {
   return {
     dob: dobToIsoDate(b.dob) ?? "",
     clientName: b.clientName ?? "",
+    phone: b.phone ?? "",
+    reference: b.reference ?? "",
+    address: b.address ?? "",
+    birthDate: dobToIsoDate(b.birthDate ?? "") ?? "",
     siteNo: b.siteNo ?? "",
     facing: b.facing ?? "",
     realtors: b.realtors ?? "",
+    realtorCommission: moneyStr(b.realtorCommission),
+    commissionRemarks: b.commissionRemarks ?? "",
     price: moneyStr(b.price),
     sqft: moneyStr(b.sqft),
     srValue: moneyStr(b.srValue ?? 1200),
@@ -97,15 +126,59 @@ const fieldStyle = {
   color: "var(--ink)",
 } as const;
 
-export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSave }: Props) {
+const STEP_META: Record<Step, { title: string; blurb: string }> = {
+  1: {
+    title: "Client",
+    blurb: "Who booked, lead reference, and contact details.",
+  },
+  2: {
+    title: "Site (CDR)",
+    blurb: "Pick a site number — facing, size, and rates fill from CDR.",
+  },
+  3: {
+    title: "Realtor",
+    blurb: "Realtor name and commission details.",
+  },
+  4: {
+    title: "Payments",
+    blurb:
+      "Enter booking amounts. BSP Excess Cash = Total Cash − D KANTHA Cash. Total without AS = Total Cash + Mr. D Kantha (W).",
+  },
+};
+
+export function UkSquareAddModal({
+  nextSlNo,
+  initial = null,
+  busy,
+  isBoss = false,
+  cdrSites = [],
+  onClose,
+  onSave,
+}: Props) {
   const isEdit = Boolean(initial);
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<Step>(1);
   const [draft, setDraft] = useState<Draft>(() =>
     initial ? bookingToDraft(initial) : emptyDraft(),
   );
   const [error, setError] = useState<string | null>(null);
+  const [filledFromCdr, setFilledFromCdr] = useState(false);
 
   const slNo = initial?.slNo ?? nextSlNo;
+  const commissionLocked =
+    !isBoss && initial?.realtorCommission != null;
+
+  const siteOptions = useMemo(() => {
+    const fromCdr = cdrSites.map((s) => ({
+      value: s.siteNo,
+      label: s.siteNo,
+      keywords: s.facing,
+    }));
+    if (fromCdr.length > 0) return fromCdr;
+    if (draft.siteNo.trim()) {
+      return [{ value: draft.siteNo.trim(), label: draft.siteNo.trim() }];
+    }
+    return [];
+  }, [cdrSites, draft.siteNo]);
 
   const autoBsp = useMemo(() => {
     return (parseMoney(draft.totalCash) ?? 0) - (parseMoney(draft.dKanthaCash) ?? 0);
@@ -117,20 +190,57 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
     return cash + kantha;
   }, [draft.totalCash, draft.mrDKantha]);
 
+  const autoAge = useMemo(
+    () => ageFromBirthDate(draft.birthDate),
+    [draft.birthDate],
+  );
+
   function setField<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((prev) => ({ ...prev, [key]: value }));
   }
 
-  function validateStep(s: 1 | 2 | 3): string | null {
+  function applyCdrSite(siteNo: string) {
+    setField("siteNo", siteNo);
+    const site = cdrSites.find((s) => s.siteNo === siteNo);
+    const seed = UK_SQUARE_BOOKINGS.find(
+      (b) => String(b.siteNo).trim() === String(siteNo).trim(),
+    );
+    if (!site) {
+      if (seed?.reference && !isEdit) {
+        setDraft((prev) => ({
+          ...prev,
+          siteNo,
+          reference: prev.reference || seed.reference || "",
+        }));
+      }
+      setFilledFromCdr(false);
+      return;
+    }
+    setDraft((prev) => ({
+      ...prev,
+      siteNo,
+      facing: site.facing || prev.facing,
+      sqft: site.sqft != null ? String(site.sqft) : prev.sqft,
+      price: site.pricePerSqft != null ? String(site.pricePerSqft) : prev.price,
+      srValue:
+        site.srValuePerSqft != null ? String(site.srValuePerSqft) : prev.srValue || "1200",
+      reference:
+        prev.reference ||
+        seed?.reference ||
+        "",
+    }));
+    setFilledFromCdr(true);
+  }
+
+  function validateStep(s: Step): string | null {
     if (s === 1) {
       if (!draft.dob.trim()) return "Date of booking is required.";
       if (!draft.clientName.trim()) return "Client name is required.";
-      if (!draft.siteNo.trim()) return "Site number is required.";
-      if (!draft.facing.trim()) return "Facing is required.";
-      if (!draft.realtors.trim()) return "Realtors is required.";
       return null;
     }
     if (s === 2) {
+      if (!draft.siteNo.trim()) return "Site number is required.";
+      if (!draft.facing.trim()) return "Facing is required.";
       if (draft.price.trim() && parseMoney(draft.price) == null) {
         return "Enter a valid price.";
       }
@@ -139,6 +249,16 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
       }
       if (draft.srValue.trim() && parseMoney(draft.srValue) == null) {
         return "Enter a valid SR value.";
+      }
+      return null;
+    }
+    if (s === 3) {
+      if (!draft.realtors.trim()) return "Realtors is required.";
+      if (
+        draft.realtorCommission.trim() &&
+        parseMoney(draft.realtorCommission) == null
+      ) {
+        return "Enter a valid commission amount.";
       }
       return null;
     }
@@ -162,16 +282,16 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
       return;
     }
     setError(null);
-    setStep((step + 1) as 1 | 2 | 3);
+    setStep((step + 1) as Step);
   }
 
   function goBack() {
     setError(null);
-    setStep((step - 1) as 1 | 2 | 3);
+    setStep((step - 1) as Step);
   }
 
   async function submit() {
-    const err = validateStep(3);
+    const err = validateStep(4);
     if (err) {
       setError(err);
       return;
@@ -189,12 +309,19 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
       slNo,
       dob: isoToDob(draft.dob),
       clientName: draft.clientName.trim(),
+      phone: draft.phone.trim(),
+      reference: draft.reference.trim(),
+      address: draft.address.trim(),
+      birthDate: draft.birthDate.trim(),
       siteNo: draft.siteNo.trim(),
       price: parseMoney(draft.price),
       sqft: parseMoney(draft.sqft),
       srValue: parseMoney(draft.srValue) ?? 1200,
       facing: draft.facing.trim(),
       realtors: draft.realtors.trim(),
+      realtorCommission: parseMoney(draft.realtorCommission),
+      commissionRemarks: draft.commissionRemarks.trim(),
+      commissionStatus: initial?.commissionStatus ?? "unpaid",
       toAsBooking: parseMoney(draft.toAsBooking),
       others,
       mrDKantha: kantha,
@@ -210,41 +337,67 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
     }
   }
 
+  const pricingReadOnly = !isBoss && filledFromCdr;
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape" && !busy) onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="uk-square-add-title"
+      onClick={() => {
+        if (!busy) onClose();
+      }}
     >
       <div
-        className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border p-6 shadow-[var(--shadow)]"
+        className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border p-6 shadow-[var(--shadow)]"
         style={{ background: "var(--panel)", borderColor: "var(--line)" }}
+        onClick={(e) => e.stopPropagation()}
       >
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onClose}
+          className="absolute top-4 right-4 inline-flex h-9 w-9 items-center justify-center rounded-full border transition hover:bg-[var(--bg-deep)] disabled:opacity-60"
+          style={{ borderColor: "var(--line)", color: "var(--ink-muted)" }}
+          aria-label="Close"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path
+              d="M18 6 6 18M6 6l12 12"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+
         <p
-          className="text-xs uppercase tracking-[0.16em]"
+          className="pr-10 text-xs uppercase tracking-[0.16em]"
           style={{ color: "var(--accent)", fontFamily: "var(--font-body)" }}
         >
-          Step {step} of 3{isEdit ? " · Edit" : ""}
+          Step {step} of 4{isEdit ? " · Edit" : ""}
         </p>
-        <h2 id="uk-square-add-title" className="mt-1 text-2xl font-semibold">
-          {step === 1 ? "Client & site" : step === 2 ? "Pricing" : "Payments"}
+        <h2 id="uk-square-add-title" className="mt-1 pr-10 text-2xl font-semibold">
+          {STEP_META[step].title}
         </h2>
         <p
           className="mt-2 text-sm"
           style={{ color: "var(--ink-muted)", fontFamily: "var(--font-body)" }}
         >
-          {step === 1
-            ? isEdit
-              ? "Update who booked and which site."
-              : "Add who booked and which site."
-            : step === 2
-              ? "Enter rate and plot size."
-              : "Enter booking amounts. BSP Excess Cash = Total Cash − D KANTHA Cash. Total without AS = Total Cash + Mr. D Kantha (W)."}
+          {STEP_META[step].blurb}
         </p>
 
         <div className="mt-4 flex gap-1.5" aria-hidden="true">
-          {([1, 2, 3] as const).map((n) => (
+          {([1, 2, 3, 4] as const).map((n) => (
             <div
               key={n}
               className="h-1.5 flex-1 rounded-full"
@@ -286,20 +439,88 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
                   autoFocus
                 />
               </label>
+              <SearchableSelect
+                label="Reference"
+                tone="app"
+                allowCustom
+                value={draft.reference}
+                options={UK_SQUARE_REFERENCE_OPTIONS.map((opt) => ({
+                  value: opt,
+                  label: opt,
+                }))}
+                onChange={(v) => setField("reference", v)}
+                placeholder="Search or type reference…"
+                emptyText="No matches — type to add your own"
+              />
               <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                <span>
-                  Site No. <span style={{ color: "var(--danger)" }}>*</span>
-                </span>
-                <input
-                  type="text"
-                  required
-                  value={draft.siteNo}
-                  onChange={(e) => setField("siteNo", e.target.value)}
-                  className={fieldClass}
+                Address
+                <textarea
+                  value={draft.address}
+                  onChange={(e) => setField("address", e.target.value)}
+                  className={`${fieldClass} min-h-[4rem] resize-y`}
                   style={fieldStyle}
-                  placeholder="e.g. 10"
+                  placeholder="Customer address"
+                  rows={2}
                 />
               </label>
+              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                Date of birth
+                <input
+                  type="date"
+                  value={draft.birthDate}
+                  onChange={(e) => setField("birthDate", e.target.value)}
+                  className={fieldClass}
+                  style={fieldStyle}
+                  max={todayIso()}
+                />
+              </label>
+              {autoAge != null ? (
+                <p className="text-sm" style={{ color: "var(--ink-muted)" }}>
+                  Age:{" "}
+                  <span className="font-semibold tabular-nums" style={{ color: "var(--ink)" }}>
+                    {autoAge} years
+                  </span>
+                </p>
+              ) : null}
+            </>
+          ) : null}
+
+          {step === 2 ? (
+            <>
+              {siteOptions.length > 0 ? (
+                <SearchableSelect
+                  label="Site no"
+                  required
+                  value={draft.siteNo}
+                  options={siteOptions}
+                  onChange={applyCdrSite}
+                  placeholder="Search site…"
+                />
+              ) : (
+                <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                  <span>
+                    Site No. <span style={{ color: "var(--danger)" }}>*</span>
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={draft.siteNo}
+                    onChange={(e) => {
+                      setFilledFromCdr(false);
+                      setField("siteNo", e.target.value);
+                    }}
+                    className={fieldClass}
+                    style={fieldStyle}
+                    placeholder="e.g. 10"
+                    autoFocus
+                  />
+                </label>
+              )}
+              {filledFromCdr ? (
+                <p className="text-xs font-medium" style={{ color: "var(--accent)" }}>
+                  Filled from CDR
+                </p>
+              ) : null}
               <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
                 <span>
                   Facing <span style={{ color: "var(--danger)" }}>*</span>
@@ -312,38 +533,10 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
                   className={fieldClass}
                   style={fieldStyle}
                   placeholder="e.g. West"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                <span>
-                  Realtors <span style={{ color: "var(--danger)" }}>*</span>
-                </span>
-                <input
-                  type="text"
-                  required
-                  value={draft.realtors}
-                  onChange={(e) => setField("realtors", e.target.value)}
-                  className={fieldClass}
-                  style={fieldStyle}
-                  placeholder="Realtor name"
-                />
-              </label>
-            </>
-          ) : null}
-
-          {step === 2 ? (
-            <>
-              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
-                Price (₹ / sqft)
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={draft.price}
-                  onChange={(e) => setField("price", e.target.value)}
-                  className={fieldClass}
-                  style={fieldStyle}
-                  placeholder="3100"
-                  autoFocus
+                  readOnly={pricingReadOnly}
+                  title={
+                    pricingReadOnly ? "Edit this value in Project Management" : undefined
+                  }
                 />
               </label>
               <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
@@ -356,6 +549,26 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
                   className={fieldClass}
                   style={fieldStyle}
                   placeholder="1499"
+                  readOnly={pricingReadOnly}
+                  title={
+                    pricingReadOnly ? "Edit this value in Project Management" : undefined
+                  }
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                Price (₹ / sqft)
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.price}
+                  onChange={(e) => setField("price", e.target.value)}
+                  className={fieldClass}
+                  style={fieldStyle}
+                  placeholder="3100"
+                  readOnly={pricingReadOnly}
+                  title={
+                    pricingReadOnly ? "Edit this value in Project Management" : undefined
+                  }
                 />
               </label>
               <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
@@ -368,17 +581,74 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
                   className={fieldClass}
                   style={fieldStyle}
                   placeholder="1200"
+                  readOnly={pricingReadOnly}
+                  title={
+                    pricingReadOnly ? "Edit this value in Project Management" : undefined
+                  }
                 />
               </label>
               <p className="text-xs" style={{ color: "var(--ink-muted)" }}>
                 Sl No.{" "}
                 <span className="font-semibold tabular-nums">{slNo}</span>
                 {isEdit ? " (unchanged)" : null}
+                {!isBoss && filledFromCdr
+                  ? " · CDR values locked for Accounts"
+                  : null}
               </p>
             </>
           ) : null}
 
           {step === 3 ? (
+            <>
+              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                <span>
+                  Realtors <span style={{ color: "var(--danger)" }}>*</span>
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={draft.realtors}
+                  onChange={(e) => setField("realtors", e.target.value)}
+                  className={fieldClass}
+                  style={fieldStyle}
+                  placeholder="Realtor name"
+                  autoFocus
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                Commission amount (₹)
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.realtorCommission}
+                  onChange={(e) => setField("realtorCommission", e.target.value)}
+                  className={fieldClass}
+                  style={fieldStyle}
+                  placeholder="e.g. 50000"
+                  readOnly={commissionLocked}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                Commission remarks
+                <textarea
+                  value={draft.commissionRemarks}
+                  onChange={(e) => setField("commissionRemarks", e.target.value)}
+                  className={`${fieldClass} min-h-[4rem] resize-y`}
+                  style={fieldStyle}
+                  placeholder="Notes about this commission"
+                  rows={2}
+                  readOnly={commissionLocked}
+                />
+              </label>
+              {commissionLocked ? (
+                <p className="text-xs" style={{ color: "var(--ink-muted)" }}>
+                  Only Boss can change commission after it is set. You can mark it paid from the site page.
+                </p>
+              ) : null}
+            </>
+          ) : null}
+
+          {step === 4 ? (
             <>
               <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
                 To AS Booking
@@ -490,18 +760,8 @@ export function UkSquareAddModal({ nextSlNo, initial = null, busy, onClose, onSa
             >
               Back
             </button>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onClose}
-              className="rounded-md border px-4 py-2.5 font-semibold disabled:opacity-60"
-              style={{ borderColor: "var(--line)", background: "#fff" }}
-            >
-              Cancel
-            </button>
-          )}
-          {step < 3 ? (
+          ) : null}
+          {step < 4 ? (
             <button
               type="button"
               disabled={busy}

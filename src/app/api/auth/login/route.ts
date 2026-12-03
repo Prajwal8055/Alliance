@@ -8,7 +8,13 @@ import {
   MAX_LOGIN_ATTEMPTS,
   recordLoginFailure,
 } from "@/lib/auth/login-rate-limit";
+import { getClientIp } from "@/lib/auth/client-ip";
+import {
+  isNetworkLoginAllowed,
+  NETWORK_DENY_MESSAGE,
+} from "@/lib/auth/network-firewall";
 import { getSupabasePublishableKey, getSupabaseUrl } from "@/lib/supabase/env";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 type CookieToSet = {
   name: string;
@@ -111,6 +117,32 @@ export async function POST(request: Request) {
           maxAttempts: MAX_LOGIN_ATTEMPTS,
         },
         { status: 401 },
+      );
+    }
+
+    const admin = createAdminClient();
+    const { data: profile } = await admin
+      .from("profiles")
+      .select("role")
+      .eq("id", data.user.id)
+      .maybeSingle();
+
+    const clientIp = getClientIp(request);
+    let networkOk = true;
+    try {
+      networkOk = await isNetworkLoginAllowed(profile?.role, clientIp);
+    } catch (err) {
+      await supabase.auth.signOut();
+      const detail =
+        err instanceof Error ? err.message : "Network firewall check failed";
+      return NextResponse.json({ error: detail }, { status: 503 });
+    }
+
+    if (!networkOk) {
+      await supabase.auth.signOut();
+      return NextResponse.json(
+        { error: NETWORK_DENY_MESSAGE, code: "network_denied" },
+        { status: 403 },
       );
     }
 

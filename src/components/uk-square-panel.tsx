@@ -1,21 +1,53 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AccountMenu,
+  type AppNotification,
+} from "@/components/account-menu";
 import { RealtorReportPanel } from "@/components/realtor-report-panel";
 import { UkSquareAddModal } from "@/components/uk-square-add-modal";
 import {
   UkSquareAdvanceModal,
   type UkSquareAdvanceRow,
 } from "@/components/uk-square-advance-modal";
+import { UkSquareCustomerModal } from "@/components/uk-square-customer-modal";
 import { UkSquareDetailModal } from "@/components/uk-square-detail-modal";
+import { CustomerPaymentSearchPanel } from "@/components/customer-payment-search-panel";
+import { ProjectManagementPanel } from "@/components/project-management-panel";
+import { RegistrationCalculatorPanel } from "@/components/registration-calculator-panel";
+import { UkCustomersPanel } from "@/components/uk-customers-panel";
+import { UkSquareDashboardPanel } from "@/components/uk-square-dashboard-panel";
+import {
+  IconBookings,
+  IconCalculator,
+  IconChart,
+  IconChevronLeft,
+  IconChevronRight,
+  IconEye,
+  IconFilter,
+  IconLayers,
+  IconLayoutGrid,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+  IconUsers,
+  IconWallet,
+} from "@/components/uk-square-icons";
 import { createClient } from "@/lib/supabase/client";
+import type { Profile } from "@/lib/types";
 import {
   UK_SQUARE_BOOKINGS,
+  MAY_DAY_INDIA_BRAND,
   UK_SQUARE_TITLE,
   type UkSquareBooking,
 } from "@/lib/uk-square-data";
 import { UK_SQUARE_AGREEMENT_SEED } from "@/lib/uk-square-agreement-seed";
-import { todayBookDate } from "@/lib/dates";
+import {
+  mapProjectSite,
+  UK_PROJECT_SITE_SELECT,
+  type UkProjectSite,
+} from "@/lib/uk-projects";
 import {
   AGREEMENT_LIFE_DAYS,
   dobToIsoDate,
@@ -50,8 +82,37 @@ type Props = {
   canDelete?: boolean;
   /** Boss approves pending bookings / payments. */
   isBoss?: boolean;
-  /** Top-bar page: Main (bookings) or Reports. */
-  page?: "main" | "reports";
+  /** Sidebar page within UK Square / May Day India shell. */
+  page?:
+    | "main"
+    | "dashboard"
+    | "customers"
+    | "registration"
+    | "payment-search"
+    | "reports"
+    | "projects";
+  onPageChange?: (
+    page:
+      | "main"
+      | "dashboard"
+      | "customers"
+      | "registration"
+      | "payment-search"
+      | "reports"
+      | "projects",
+  ) => void;
+  /** Signed-in profile for the sidebar card. */
+  profileName?: string;
+  profileRole?: string;
+  /** Full profile for account menu actions. */
+  accountProfile?: Profile;
+  notifications?: AppNotification[];
+  /** Open Cash Book profile settings. */
+  onOpenProfile?: () => void;
+  onOpenActivity?: () => void;
+  onOpenUsers?: () => void;
+  onOpenSafety?: () => void;
+  onSignOut?: () => void;
   /** True while a site cash/bank detail is open. */
   onSiteOpenChange?: (open: boolean) => void;
 };
@@ -83,7 +144,16 @@ type DbRow = {
   d_kantha: number | null;
   bsp: number | null;
   remarks: string | null;
+  phone: string | null;
+  reference: string | null;
+  address: string | null;
+  birth_date: string | null;
   status: "pending" | "approved" | null;
+  realtor_commission: number | null;
+  commission_remarks: string | null;
+  commission_status: "unpaid" | "paid_pending" | "approved" | null;
+  commission_paid_at: string | null;
+  commission_approved_at: string | null;
 };
 
 type PaySum = {
@@ -117,16 +187,19 @@ function formatInr(n: number | null | undefined) {
 
 function matchesQuery(row: BookingRow, q: string) {
   if (!q) return true;
+  const site = String(row.siteNo ?? "").toLowerCase();
+  // Pure site-looking queries match Site No. only (never Sl No.).
+  if (/^\d+[a-z]?$/i.test(q)) {
+    return site === q || site.startsWith(`${q}`);
+  }
   const hay = [
-    row.slNo,
     row.dob,
     row.clientName,
-    row.siteNo,
+    row.phone,
+    row.reference,
+    site,
     row.facing,
     row.realtors,
-    row.price,
-    row.sqft,
-    row.total,
   ]
     .map((v) => String(v ?? "").toLowerCase())
     .join(" ");
@@ -148,6 +221,11 @@ function uniqueSorted(values: string[]): string[] {
 }
 
 function dbToBooking(row: DbRow): BookingRow {
+  const commissionStatus =
+    row.commission_status === "paid_pending" ||
+    row.commission_status === "approved"
+      ? row.commission_status
+      : "unpaid";
   return {
     dbId: row.id,
     slNo: row.sl_no,
@@ -166,7 +244,17 @@ function dbToBooking(row: DbRow): BookingRow {
     dKantha: row.d_kantha == null ? null : Number(row.d_kantha),
     bsp: row.bsp == null ? null : Number(row.bsp),
     remarks: row.remarks ?? "",
+    phone: row.phone ?? "",
+    reference: row.reference ?? "",
+    address: row.address ?? "",
+    birthDate: row.birth_date ?? "",
     status: row.status === "pending" ? "pending" : "approved",
+    realtorCommission:
+      row.realtor_commission == null ? null : Number(row.realtor_commission),
+    commissionRemarks: row.commission_remarks ?? "",
+    commissionStatus,
+    commissionPaidAt: row.commission_paid_at ?? null,
+    commissionApprovedAt: row.commission_approved_at ?? null,
   };
 }
 
@@ -218,6 +306,13 @@ function bookingPayload(
     d_kantha: booking.dKantha,
     bsp: booking.bsp,
     remarks: booking.remarks ?? "",
+    phone: booking.phone ?? "",
+    reference: booking.reference ?? "",
+    address: booking.address ?? "",
+    birth_date: booking.birthDate ?? "",
+    realtor_commission: booking.realtorCommission ?? null,
+    commission_remarks: booking.commissionRemarks ?? "",
+    commission_status: booking.commissionStatus ?? "unpaid",
     status,
     created_by: userId,
   };
@@ -229,6 +324,16 @@ export function UkSquarePanel({
   canDelete = false,
   isBoss = false,
   page = "main",
+  onPageChange,
+  profileName = "User",
+  profileRole = "Member",
+  accountProfile,
+  notifications = [],
+  onOpenProfile,
+  onOpenActivity,
+  onOpenUsers,
+  onOpenSafety,
+  onSignOut,
   onSiteOpenChange,
 }: Props) {
   const supabase = useMemo(() => createClient(), []);
@@ -255,6 +360,8 @@ export function UkSquarePanel({
   >(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [stageFiltersOpen, setStageFiltersOpen] = useState(false);
+  /** Desktop sidebar starts expanded; collapses to an icon rail. */
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   /** Summary total cards are hidden until revealed via the eye control. */
   const [showTotals, setShowTotals] = useState(false);
   const [added, setAdded] = useState<BookingRow[]>([]);
@@ -270,18 +377,67 @@ export function UkSquarePanel({
   const [showAdvance, setShowAdvance] = useState(false);
   const [editing, setEditing] = useState<BookingRow | null>(null);
   const [detail, setDetail] = useState<BookingRow | null>(null);
+  const [customerInfo, setCustomerInfo] = useState<BookingRow | null>(null);
   const [menuSlNo, setMenuSlNo] = useState<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [deletingSlNo, setDeletingSlNo] = useState<number | null>(null);
+  const [cdrSites, setCdrSites] = useState<UkProjectSite[]>([]);
+
+  useEffect(() => {
+    if (isBoss) return;
+    // Accounts: Bookings, Registration Calculator, Payment Search only.
+    if (
+      page === "dashboard" ||
+      page === "customers" ||
+      page === "reports" ||
+      page === "projects"
+    ) {
+      onPageChange?.("main");
+    }
+  }, [isBoss, page, onPageChange]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const { data: projects, error: projErr } = await supabase
+        .from("uk_projects")
+        .select("id, slug")
+        .eq("active", true)
+        .eq("slug", "uk-square")
+        .limit(1);
+      if (cancelled || projErr || !projects?.[0]?.id) {
+        if (!cancelled) setCdrSites([]);
+        return;
+      }
+      const { data, error } = await supabase
+        .from("uk_project_sites")
+        .select(UK_PROJECT_SITE_SELECT)
+        .eq("project_id", projects[0].id)
+        .order("site_no")
+        .limit(5000);
+      if (cancelled) return;
+      if (error) {
+        setCdrSites([]);
+        return;
+      }
+      setCdrSites((data ?? []).map(mapProjectSite));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase]);
 
   const loadBookings = useCallback(async () => {
-    const [bookingsRes, hiddenRes, payRes, advRes, agreeRes] = await Promise.all([
+    const bookingSelectWithCustomer =
+      "id, sl_no, dob, client_name, site_no, price, sqft, sr_value, facing, realtors, to_as_booking, others, mr_d_kantha, total, d_kantha, bsp, remarks, phone, reference, address, birth_date, status, realtor_commission, commission_remarks, commission_status, commission_paid_at, commission_approved_at";
+    const bookingSelectLegacy =
+      "id, sl_no, dob, client_name, site_no, price, sqft, sr_value, facing, realtors, to_as_booking, others, mr_d_kantha, total, d_kantha, bsp, remarks, status";
+
+    const [bookingsFirst, hiddenRes, payRes, advRes, agreeRes] = await Promise.all([
       supabase
         .from("uk_square_bookings")
-        .select(
-          "id, sl_no, dob, client_name, site_no, price, sqft, sr_value, facing, realtors, to_as_booking, others, mr_d_kantha, total, d_kantha, bsp, remarks, status",
-        )
+        .select(bookingSelectWithCustomer)
         .order("sl_no", { ascending: true }),
       supabase.from("uk_square_hidden_sl_nos").select("sl_no"),
       supabase
@@ -298,6 +454,20 @@ export function UkSquarePanel({
           "booking_sl_no, status, registered_on, agreement_date, katha_received, katha_received_on, site_no",
         ),
     ]);
+
+    let bookingsRes: typeof bookingsFirst = bookingsFirst;
+    // Older DBs may not have newer columns yet — fall back so the sheet still loads.
+    if (
+      bookingsRes.error &&
+      /phone|birth_date|address|reference|realtor_commission|commission_|column/i.test(
+        bookingsRes.error.message,
+      )
+    ) {
+      bookingsRes = (await supabase
+        .from("uk_square_bookings")
+        .select(bookingSelectLegacy)
+        .order("sl_no", { ascending: true })) as typeof bookingsFirst;
+    }
 
     if (bookingsRes.error) {
       setLoadError(bookingsRes.error.message);
@@ -446,30 +616,16 @@ export function UkSquarePanel({
             kathaReceived: false,
             kathaReceivedOn: null,
           });
-        } else if (seed.registrationDone) {
+        } else {
+          // Excel: Agrm Date → Agreement done; Registration Date → Reg done;
+          // Katha Received as marked (do not infer from Reg).
+          const agreementDone = Boolean(seed.agreementDate);
           map.set(booking.slNo, {
-            status: "approved",
-            registeredOn: bookingIso,
-            agreementDate: null,
-            kathaReceived: true,
-            kathaReceivedOn: bookingIso,
-          });
-        } else if (seed.agreementDate) {
-          // Excel agreement date → Agreement done (date kept for countdown history).
-          map.set(booking.slNo, {
-            status: "approved",
-            registeredOn: null,
+            status: agreementDone ? "approved" : "not_done",
+            registeredOn: seed.registrationDone ? bookingIso : null,
             agreementDate: seed.agreementDate,
             kathaReceived: seed.kathaReceived,
-            kathaReceivedOn: null,
-          });
-        } else {
-          map.set(booking.slNo, {
-            status: "not_done",
-            registeredOn: null,
-            agreementDate: null,
-            kathaReceived: seed.kathaReceived,
-            kathaReceivedOn: null,
+            kathaReceivedOn: seed.kathaReceived && agreementDone ? seed.agreementDate : null,
           });
         }
       }
@@ -841,7 +997,42 @@ export function UkSquarePanel({
         data: { user },
       } = await supabase.auth.getUser();
       const status = isBoss ? "approved" : "pending";
-      const payload = bookingPayload(booking, user?.id ?? null, status);
+      const priorCommission = editing?.realtorCommission ?? null;
+      const commissionLocked = !isBoss && priorCommission != null;
+      const nextCommission = commissionLocked
+        ? priorCommission
+        : (booking.realtorCommission ?? null);
+      const nextCommissionRemarks = commissionLocked
+        ? (editing?.commissionRemarks ?? "")
+        : (booking.commissionRemarks ?? "");
+      const amountChanged =
+        isBoss &&
+        priorCommission != null &&
+        nextCommission != null &&
+        Number(priorCommission) !== Number(nextCommission);
+      const nextCommissionStatus = amountChanged
+        ? "unpaid"
+        : (editing?.commissionStatus ?? booking.commissionStatus ?? "unpaid");
+
+      const payload = {
+        ...bookingPayload(
+          {
+            ...booking,
+            realtorCommission: nextCommission,
+            commissionRemarks: nextCommissionRemarks,
+            commissionStatus: nextCommissionStatus,
+          },
+          user?.id ?? null,
+          status,
+        ),
+        ...(amountChanged
+          ? {
+              commission_paid_at: null,
+              commission_paid_by: null,
+              commission_approved_at: null,
+            }
+          : {}),
+      };
 
       if (editing?.dbId) {
         // Site already exists — only metadata (payments are dated lines on the site page)
@@ -856,6 +1047,20 @@ export function UkSquarePanel({
             sr_value: payload.sr_value,
             facing: payload.facing,
             realtors: payload.realtors,
+            phone: payload.phone,
+            reference: payload.reference,
+            address: payload.address,
+            birth_date: payload.birth_date,
+            realtor_commission: payload.realtor_commission,
+            commission_remarks: payload.commission_remarks,
+            commission_status: payload.commission_status,
+            ...(amountChanged
+              ? {
+                  commission_paid_at: null,
+                  commission_paid_by: null,
+                  commission_approved_at: null,
+                }
+              : {}),
           })
           .eq("id", editing.dbId);
         if (error) throw new Error(error.message);
@@ -874,7 +1079,13 @@ export function UkSquarePanel({
       setEditing(null);
       if (!wasEditing) {
         // After create, open the site page for dated payment entries
-        setDetail({ ...booking, status });
+        setDetail({
+          ...booking,
+          realtorCommission: nextCommission,
+          commissionRemarks: nextCommissionRemarks,
+          commissionStatus: nextCommissionStatus,
+          status,
+        });
       }
     } finally {
       setBusy(false);
@@ -947,9 +1158,89 @@ export function UkSquarePanel({
     setEditing(row);
   }
 
-  if (detail) {
-    return (
-      <>
+  const toolBtnClass =
+    "inline-flex h-11 min-w-11 items-center justify-center gap-2 rounded-[11px] border px-3.5 text-sm font-semibold transition-[background-color,border-color,color,transform] duration-150 hover:scale-[1.01] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50";
+  const primaryBtnClass =
+    "inline-flex h-11 items-center justify-center gap-2 rounded-[11px] px-4 text-sm font-semibold text-white transition-[background-color,opacity,transform] duration-150 hover:scale-[1.01] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50";
+  const metricCardClass =
+    "uk-card rounded-[14px] px-3.5 py-3 text-left";
+
+  const navItems = [
+    ...(isBoss
+      ? [
+          {
+            id: "dashboard" as const,
+            label: "Dashboard",
+            icon: IconLayoutGrid,
+            active: page === "dashboard",
+            onClick: () => onPageChange?.("dashboard"),
+          },
+        ]
+      : []),
+    {
+      id: "bookings" as const,
+      label: "Payments",
+      icon: IconBookings,
+      active: page === "main",
+      onClick: () => onPageChange?.("main"),
+    },
+    {
+      id: "registration" as const,
+      label: "Registration Calculator",
+      icon: IconCalculator,
+      active: page === "registration",
+      onClick: () => onPageChange?.("registration"),
+    },
+    {
+      id: "payment-search" as const,
+      label: "Payment Search",
+      icon: IconSearch,
+      active: page === "payment-search",
+      onClick: () => onPageChange?.("payment-search"),
+    },
+    ...(isBoss
+      ? [
+          {
+            id: "customers" as const,
+            label: "Customers",
+            icon: IconUsers,
+            active: page === "customers",
+            onClick: () => onPageChange?.("customers"),
+          },
+          {
+            id: "reports" as const,
+            label: "Reports",
+            icon: IconChart,
+            active: page === "reports",
+            onClick: () => onPageChange?.("reports"),
+          },
+          {
+            id: "projects" as const,
+            label: "Project Management",
+            icon: IconLayers,
+            active: page === "projects",
+            onClick: () => onPageChange?.("projects"),
+          },
+        ]
+      : []),
+  ];
+
+  const detailDrawer = detail ? (
+    <div className="fixed inset-0 z-50 flex justify-end">
+      <button
+        type="button"
+        className="absolute inset-0 bg-black/25 transition-opacity"
+        aria-label="Close site details"
+        onClick={() => setDetail(null)}
+      />
+      <div
+        className="uk-square-drawer relative z-10 flex h-full w-full max-w-[42rem] flex-col overflow-y-auto border-l p-5 sm:p-6"
+        style={{
+          borderColor: "var(--uk-line)",
+          background: "var(--uk-card)",
+          boxShadow: "-12px 0 40px rgba(29,29,31,0.12)",
+        }}
+      >
         <UkSquareDetailModal
           booking={detail}
           canAdd={canAdd || isBoss}
@@ -964,6 +1255,84 @@ export function UkSquarePanel({
           kathaReceivedOn={agreements.get(detail.slNo)?.kathaReceivedOn ?? null}
           onClose={() => setDetail(null)}
           onPaymentsChanged={() => loadBookings()}
+          onMarkCommissionPaid={
+            detail.dbId &&
+            detail.realtorCommission != null &&
+            (detail.commissionStatus ?? "unpaid") === "unpaid"
+              ? async () => {
+                  setBusy(true);
+                  try {
+                    const {
+                      data: { user },
+                    } = await supabase.auth.getUser();
+                    const paidAt = new Date().toISOString();
+                    const { error } = await supabase
+                      .from("uk_square_bookings")
+                      .update({
+                        commission_status: "paid_pending",
+                        commission_paid_at: paidAt,
+                        commission_paid_by: user?.id ?? null,
+                      })
+                      .eq("id", detail.dbId!);
+                    if (error) throw new Error(error.message);
+                    setDetail((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            commissionStatus: "paid_pending",
+                            commissionPaidAt: paidAt,
+                          }
+                        : prev,
+                    );
+                    await loadBookings();
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error
+                        ? e.message
+                        : "Could not mark commission paid.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+          onApproveCommissionPaid={
+            isBoss && detail.dbId && detail.commissionStatus === "paid_pending"
+              ? async () => {
+                  setBusy(true);
+                  try {
+                    const approvedAt = new Date().toISOString();
+                    const { error } = await supabase
+                      .from("uk_square_bookings")
+                      .update({
+                        commission_status: "approved",
+                        commission_approved_at: approvedAt,
+                      })
+                      .eq("id", detail.dbId!);
+                    if (error) throw new Error(error.message);
+                    setDetail((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            commissionStatus: "approved",
+                            commissionApprovedAt: approvedAt,
+                          }
+                        : prev,
+                    );
+                    await loadBookings();
+                  } catch (e) {
+                    window.alert(
+                      e instanceof Error
+                        ? e.message
+                        : "Could not approve commission.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
           onApproveBooking={
             detail.dbId && detail.status === "pending"
               ? () => handleApproveBooking(detail)
@@ -971,10 +1340,15 @@ export function UkSquarePanel({
           }
           onApproveAgreement={
             canAdd || isBoss
-              ? async () => {
+              ? async (agreementDate) => {
                   const bookingDob = dobToIsoDate(detail.dob || "");
                   if (!bookingDob) {
                     window.alert("This site needs a valid booking date first.");
+                    return;
+                  }
+                  const date = agreementDate.trim();
+                  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                    window.alert("Enter a valid agreement date.");
                     return;
                   }
                   setBusy(true);
@@ -985,7 +1359,7 @@ export function UkSquarePanel({
                         p_booking_sl_no: detail.slNo,
                         p_site_no: detail.siteNo,
                         p_booking_dob: bookingDob,
-                        p_agreement_date: todayBookDate(),
+                        p_agreement_date: date,
                       },
                     );
                     if (error) throw new Error(error.message);
@@ -1180,62 +1554,262 @@ export function UkSquarePanel({
               : undefined
           }
         />
-        {editing ? (
-          <UkSquareAddModal
-            key={`edit-${editing.slNo}`}
-            nextSlNo={nextSlNo}
-            initial={editing}
-            busy={busy}
-            onClose={() => setEditing(null)}
-            onSave={handleSave}
-          />
-        ) : null}
-      </>
-    );
-  }
-
-  const toolBtnClass =
-    "inline-flex h-11 min-w-11 items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-semibold transition-[background-color,border-color,color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50";
-  const primaryBtnClass =
-    "inline-flex h-11 items-center justify-center rounded-lg px-4 text-sm font-semibold text-white transition-[background-color,opacity] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50";
-  const metricCardClass = "rounded-xl border px-3.5 py-3 text-left";
+      </div>
+    </div>
+  ) : null;
 
   return (
-    <section className="space-y-5" style={{ fontFamily: "var(--font-body)" }}>
-      <header className="space-y-4">
-        <div>
-          <button
-            type="button"
-            onClick={onBack}
-            className="mb-3 inline-flex items-center gap-1 text-sm font-medium transition-colors hover:opacity-80"
-            style={{ color: "var(--accent)" }}
+    <div className="uk-square-app flex min-h-screen flex-1">
+      <aside
+        className={`relative z-20 hidden shrink-0 flex-col overflow-visible border-r py-5 transition-[width] duration-200 ease-out md:flex ${
+          sidebarCollapsed ? "w-[4.25rem] px-2" : "w-[15.5rem] px-3"
+        }`}
+        style={{ borderColor: "var(--uk-line)", background: "#fbfbfc" }}
+      >
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed((v) => !v)}
+          className="absolute top-1/2 right-0 z-30 hidden h-7 w-7 -translate-y-1/2 translate-x-1/2 items-center justify-center rounded-full border bg-white shadow-sm transition hover:bg-[var(--uk-green-soft)] md:inline-flex"
+          style={{ borderColor: "var(--uk-line)", color: "var(--uk-muted)" }}
+          title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-expanded={!sidebarCollapsed}
+        >
+          {sidebarCollapsed ? (
+            <IconChevronRight size={14} />
+          ) : (
+            <IconChevronLeft size={14} />
+          )}
+        </button>
+        <div
+          className={`flex items-center pb-6 ${
+            sidebarCollapsed ? "justify-center" : "gap-2.5 px-2"
+          }`}
+        >
+          <span
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-xs font-bold text-white"
+            style={{ background: "var(--uk-green)" }}
+            title={MAY_DAY_INDIA_BRAND}
           >
-            ← Back to Cash Book
-          </button>
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="min-w-0">
-              <h2
-                className="text-[1.75rem] font-semibold leading-tight tracking-tight sm:text-3xl"
-                style={{ fontFamily: "var(--font-display)", color: "var(--ink)" }}
-              >
-                {UK_SQUARE_TITLE}
-              </h2>
-              <p className="mt-1 text-sm tabular-nums" style={{ color: "var(--ink-muted)" }}>
-                {filtersActive || query.trim()
-                  ? `${rows.length} of ${allBookings.length} sites shown`
-                  : `Total sites · ${allBookings.length}`
-                }{pendingCount > 0
-                  ? ` · ${pendingCount} awaiting Boss approval`
-                  : ""}
+            MD
+          </span>
+          {!sidebarCollapsed ? (
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold tracking-tight">{MAY_DAY_INDIA_BRAND}</p>
+              <p className="text-[11px]" style={{ color: "var(--uk-muted)" }}>
+                Bookings
               </p>
             </div>
-          </div>
-          {loadError ? (
-            <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
-              Could not load saved bookings: {loadError}
-            </p>
           ) : null}
         </div>
+        <nav className="flex flex-1 flex-col gap-1" aria-label={MAY_DAY_INDIA_BRAND}>
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                title={item.label}
+                className={`flex items-center rounded-[11px] text-sm font-medium transition-colors ${
+                  sidebarCollapsed
+                    ? "justify-center px-0 py-2.5"
+                    : "gap-2.5 px-3 py-2.5 text-left"
+                }`}
+                style={{
+                  background: item.active ? "var(--uk-green-soft)" : "transparent",
+                  color: item.active ? "var(--uk-green)" : "var(--uk-ink)",
+                }}
+              >
+                <Icon size={17} />
+                {!sidebarCollapsed ? item.label : null}
+              </button>
+            );
+          })}
+          <div className="mt-auto pt-4">
+            <button
+              type="button"
+              onClick={() => (onOpenProfile ? onOpenProfile() : onBack())}
+              title="Settings"
+              className={`flex w-full items-center rounded-[11px] text-sm font-medium transition-colors hover:bg-white ${
+                sidebarCollapsed
+                  ? "justify-center px-0 py-2.5"
+                  : "gap-2.5 px-3 py-2.5 text-left"
+              }`}
+              style={{ color: "var(--uk-muted)" }}
+            >
+              <IconSettings size={17} />
+              {!sidebarCollapsed ? "Settings" : null}
+            </button>
+            <div className="mt-3">
+              {accountProfile && onOpenProfile && onOpenActivity && onOpenUsers && onOpenSafety && onSignOut ? (
+                <AccountMenu
+                  variant="sidebar"
+                  sidebarCollapsed={sidebarCollapsed}
+                  profile={accountProfile}
+                  isBoss={isBoss}
+                  notifications={notifications}
+                  displayName={profileName}
+                  displayRole={profileRole}
+                  onOpenProfile={onOpenProfile}
+                  onOpenActivity={onOpenActivity}
+                  onOpenUsers={onOpenUsers}
+                  onOpenSafety={onOpenSafety}
+                  onSignOut={onSignOut}
+                />
+              ) : null}
+            </div>
+          </div>
+        </nav>
+      </aside>
+
+      <div className="relative z-0 flex min-w-0 flex-1 flex-col gap-5 px-4 py-5 sm:px-6">
+      <header className="space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="mb-2 inline-flex items-center gap-1 text-sm font-medium md:hidden"
+              style={{ color: "var(--uk-green)" }}
+            >
+              ← Cash Book
+            </button>
+            <h2
+              className="text-[1.65rem] font-semibold tracking-tight sm:text-[1.85rem]"
+              style={{ color: "var(--uk-ink)" }}
+            >
+              {page === "dashboard" && isBoss
+                ? "Dashboard"
+                : page === "customers"
+                  ? "Customers"
+                  : page === "registration"
+                    ? "Registration Calculator"
+                    : page === "payment-search"
+                      ? "Payment Search"
+                      : page === "projects"
+                        ? "Project Management"
+                        : page === "reports"
+                          ? "Reports"
+                          : UK_SQUARE_TITLE}
+            </h2>
+            {page === "dashboard" && isBoss ? (
+              <p className="mt-1 text-sm" style={{ color: "var(--uk-muted)" }}>
+                All layouts from CDR — available, pending, and booked.
+              </p>
+            ) : null}
+            {page === "main" ? (
+            <p className="mt-1 text-sm tabular-nums" style={{ color: "var(--uk-muted)" }}>
+              {filtersActive || query.trim()
+                ? `${rows.length} of ${agreementSiteTotal} sites shown`
+                : `Total sites · ${agreementSiteTotal}`}
+              {pendingCount > 0
+                ? ` · ${pendingCount} awaiting Boss approval`
+                : ""}
+            </p>
+            ) : null}
+            {loadError ? (
+              <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
+                Could not load saved bookings: {loadError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+
+        {page === "main" ? (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {(
+              [
+                {
+                  label: "Agreement",
+                  value: `${agreementDoneCount} / ${agreementSiteTotal}`,
+                  hint: `${agreementProgressPct}%`,
+                  icon: IconLayers,
+                  ring: true,
+                },
+                {
+                  label: "Total Booking",
+                  value: formatInr(sheetTotals.others),
+                  hint: "Total cash on sheet",
+                  icon: IconLayers,
+                  ring: false,
+                },
+                {
+                  label: "Total Cash",
+                  value: formatInr(sheetTotals.kantha),
+                  hint: "Mr. D Kantha (W)",
+                  icon: IconWallet,
+                  ring: false,
+                },
+                {
+                  label: "Clients",
+                  value: String(agreementSiteTotal),
+                  hint: "Active sheet",
+                  icon: IconUsers,
+                  ring: false,
+                },
+              ] as const
+            ).map((card) => {
+              const Icon = card.icon;
+              const r = 18;
+              const c = 2 * Math.PI * r;
+              const dash = (agreementProgressPct / 100) * c;
+              return (
+                <div key={card.label} className="uk-card flex items-center gap-3 px-4 py-4">
+                  {card.ring ? (
+                    <div className="relative h-12 w-12 shrink-0">
+                      <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden>
+                        <circle
+                          cx="24"
+                          cy="24"
+                          r={r}
+                          fill="none"
+                          stroke="var(--bg-deep)"
+                          strokeWidth="4"
+                        />
+                        <circle
+                          cx="24"
+                          cy="24"
+                          r={r}
+                          fill="none"
+                          stroke="var(--uk-green)"
+                          strokeWidth="4"
+                          strokeLinecap="round"
+                          strokeDasharray={`${dash} ${c - dash}`}
+                          transform="rotate(-90 24 24)"
+                        />
+                      </svg>
+                      <span
+                        className="absolute inset-0 flex items-center justify-center text-[10px] font-semibold tabular-nums"
+                        style={{ color: "var(--uk-green)" }}
+                      >
+                        {agreementProgressPct}%
+                      </span>
+                    </div>
+                  ) : (
+                    <span
+                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px]"
+                      style={{ background: "var(--uk-green-soft)", color: "var(--uk-green)" }}
+                    >
+                      <Icon size={18} />
+                    </span>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium" style={{ color: "var(--uk-muted)" }}>
+                      {card.label}
+                    </p>
+                    <p className="mt-0.5 truncate text-lg font-semibold tabular-nums tracking-tight">
+                      {card.value}
+                    </p>
+                    <p className="text-[11px]" style={{ color: "var(--uk-muted)" }}>
+                      {card.hint}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
 
         {page === "reports" ? (
           <div className="space-y-4 pt-1">
@@ -1288,8 +1862,7 @@ export function UkSquarePanel({
                 return (
                   <div
                     key={card.label}
-                    className="rounded-xl border px-3.5 py-3"
-                    style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+                    className="uk-card px-3.5 py-3"
                   >
                     <p
                       className="text-[11px] font-medium uppercase tracking-wide"
@@ -1327,7 +1900,7 @@ export function UkSquarePanel({
                   ["Mr. D Kantha (W)", totals.kantha],
                   ["D KANTHA Cash", totals.dKanthaCash],
                   ["BSP Excess Cash", totals.bsp],
-                  ["Reg cash + Reg W", totals.reg],
+                  ["Reg cash", totals.reg],
                 ] as const
               ).map(([label, amount]) => (
                 <div
@@ -1428,41 +2001,83 @@ export function UkSquarePanel({
           </div>
         ) : null}
 
+        {page === "customers" && isBoss ? (
+          <UkCustomersPanel
+            rows={allBookings
+              .filter((b) => b.clientName.trim())
+              .map((b) => ({
+                projectName: UK_SQUARE_TITLE,
+                siteNo: b.siteNo,
+                clientName: b.clientName,
+                phone: b.phone,
+                facing: b.facing,
+                sqft: b.sqft,
+                price: b.price,
+                status: b.status,
+              }))}
+          />
+        ) : null}
+
+        {page === "registration" ? (
+          <RegistrationCalculatorPanel
+            isBoss={isBoss}
+            bookings={allBookings.map((b) => ({
+              siteNo: b.siteNo,
+              clientName: b.clientName,
+              facing: b.facing,
+              sqft: b.sqft,
+              price: b.price,
+              srValue: b.srValue,
+            }))}
+          />
+        ) : null}
+
+        {page === "payment-search" ? (
+          <CustomerPaymentSearchPanel
+            bookings={allBookings.map((b) => ({
+              slNo: b.slNo,
+              siteNo: b.siteNo,
+              clientName: b.clientName,
+              dob: b.dob,
+              sqft: b.sqft,
+              price: b.price,
+              srValue: b.srValue,
+              toAsBooking: b.toAsBooking,
+              others: b.others,
+              mrDKantha: b.mrDKantha,
+              dKantha: b.dKantha,
+            }))}
+          />
+        ) : null}
+
+        {page === "projects" && isBoss ? <ProjectManagementPanel /> : null}
+
+        {page === "dashboard" && isBoss ? (
+          <UkSquareDashboardPanel sites={cdrSites} bookings={allBookings} />
+        ) : null}
+
         {page === "main" ? (
         <>
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <label className="relative min-w-[min(100%,16rem)] flex-1 max-w-md">
+            <label className="relative min-w-[min(100%,16rem)] flex-1 max-w-xl">
               <span className="sr-only">Search bookings</span>
               <span
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
-                style={{ color: "var(--ink-muted)" }}
-                aria-hidden="true"
+                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
+                style={{ color: "var(--uk-muted)" }}
               >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="m20 20-3-3" />
-                </svg>
+                <IconSearch size={16} />
               </span>
               <input
+                id="uk-square-search"
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Client, site, realtor…"
-                className="h-11 w-full rounded-lg border py-2 pl-9 pr-3 text-sm"
+                className="h-11 w-full rounded-[12px] border bg-white py-2 pl-10 pr-3 text-sm outline-none transition focus:ring-2 focus:ring-[color-mix(in_srgb,var(--uk-green)_25%,transparent)]"
                 style={{
-                  borderColor: "var(--line)",
-                  background: "var(--panel)",
-                  color: "var(--ink)",
+                  borderColor: "var(--uk-line)",
+                  color: "var(--uk-ink)",
                 }}
               />
             </label>
@@ -1471,47 +2086,15 @@ export function UkSquarePanel({
               onClick={() => setShowTotals((v) => !v)}
               className={toolBtnClass}
               style={{
-                borderColor: showTotals ? "var(--accent)" : "var(--line)",
-                background: showTotals ? "var(--accent-soft)" : "var(--panel)",
-                color: "var(--ink)",
+                borderColor: showTotals ? "var(--uk-green)" : "var(--uk-line)",
+                background: showTotals ? "var(--uk-green-soft)" : "white",
+                color: "var(--uk-ink)",
               }}
               aria-pressed={showTotals}
-              title={showTotals ? "Hide totals" : "Show totals"}
+              title={showTotals ? "Hide money totals" : "Show money totals"}
             >
-              {showTotals ? (
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                  <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                  <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
-                  <line x1="1" y1="1" x2="23" y2="23" />
-                </svg>
-              ) : (
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
-              )}
-              <span className="sr-only">{showTotals ? "Hide totals" : "Show totals"}</span>
+              <IconEye size={17} />
+              <span className="hidden sm:inline">Columns</span>
             </button>
             <div className="relative">
               <button
@@ -1534,6 +2117,7 @@ export function UkSquarePanel({
                 }}
                 aria-expanded={filtersOpen}
               >
+                <IconFilter size={16} />
                 Filters
                 {facingFilter || realtorFilter || siteFilter ? " · on" : ""}
               </button>
@@ -1737,9 +2321,10 @@ export function UkSquarePanel({
                   setShowAdd(true);
                 }}
                 className={primaryBtnClass}
-                style={{ background: "var(--accent)" }}
+                style={{ background: "var(--uk-green)" }}
               >
-                Add booking
+                <IconPlus size={16} />
+                Add Booking
               </button>
             ) : null}
             {canAdd || isBoss ? (
@@ -1752,9 +2337,9 @@ export function UkSquarePanel({
                 }}
                 className={toolBtnClass}
                 style={{
-                  borderColor: "var(--accent)",
-                  background: "var(--accent-soft)",
-                  color: "var(--accent)",
+                  borderColor: "var(--uk-line)",
+                  background: "white",
+                  color: "var(--uk-ink)",
                 }}
               >
                 Advance
@@ -1764,25 +2349,20 @@ export function UkSquarePanel({
         </div>
 
         <div
-          className="flex flex-col gap-2 rounded-xl border px-3.5 py-3 sm:flex-row sm:items-center sm:gap-4"
-          style={{
-            borderColor: "var(--line)",
-            background: "var(--panel)",
-            color: "var(--ink)",
-          }}
+          className="uk-card flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:gap-5"
           title={`Agreement done ${agreementDoneCount} of ${agreementSiteTotal} sites. Not done ${agreementNotDoneCount}${agreementCancelledCount > 0 ? ` · Cancelled ${agreementCancelledCount}` : ""}${agreementPendingCount > 0 ? ` · Pending ${agreementPendingCount}` : ""} · Katha received ${kathaReceivedCount}`}
         >
-          <div className="flex min-w-[9rem] items-baseline justify-between gap-3 sm:justify-start sm:gap-2">
-            <span className="text-xs font-semibold" style={{ color: "var(--ink-muted)" }}>
+          <div className="flex min-w-[9.5rem] items-baseline justify-between gap-3 sm:justify-start sm:gap-2">
+            <span className="text-xs font-semibold" style={{ color: "var(--uk-muted)" }}>
               Agreement
             </span>
             <span className="text-sm font-semibold tabular-nums">
               {agreementDoneCount}
-              <span style={{ color: "var(--ink-muted)" }}>/{agreementSiteTotal}</span>
+              <span style={{ color: "var(--uk-muted)" }}>/{agreementSiteTotal}</span>
             </span>
           </div>
           <div
-            className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full"
+            className="h-2.5 min-w-0 flex-1 overflow-hidden rounded-full"
             style={{ background: "var(--bg-deep)" }}
             role="progressbar"
             aria-valuenow={agreementDoneCount}
@@ -1791,16 +2371,16 @@ export function UkSquarePanel({
             aria-label="Agreement done progress"
           >
             <div
-              className="h-full rounded-full transition-[width] duration-300"
+              className="h-full rounded-full transition-[width] duration-500"
               style={{
                 width: `${agreementProgressPct}%`,
-                background: "var(--accent)",
+                background: "var(--uk-green)",
               }}
             />
           </div>
           <p
             className="shrink-0 text-xs tabular-nums sm:text-right"
-            style={{ color: "var(--ink-muted)" }}
+            style={{ color: "var(--uk-muted)" }}
           >
             Not done {agreementNotDoneCount}
             {agreementCancelledCount > 0 ? ` · Cancelled ${agreementCancelledCount}` : ""}
@@ -1966,7 +2546,7 @@ export function UkSquarePanel({
               background: amountFilter === "reg" ? "var(--accent-soft)" : "var(--panel)",
             }}
             aria-pressed={amountFilter === "reg"}
-            title="Show only rows with Reg cash or Reg W"
+            title="Show only rows with Reg cash"
           >
             <p className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
               Reg cash + W
@@ -1982,74 +2562,60 @@ export function UkSquarePanel({
       ) : null}
 
       {page === "main" ? (
-      <div
-        className="overflow-hidden rounded-xl border"
-        style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-      >
-        <div className="max-h-[70vh] overflow-auto">
-          <table className="min-w-full text-left text-sm">
+      <div className="uk-card overflow-hidden">
+        <div className="max-h-[min(70vh,52rem)] overflow-auto">
+          <table className="uk-table min-w-full text-left text-sm">
             <thead
-              className="sticky top-0 z-10 border-b"
+              className="sticky top-0 z-20 border-b"
               style={{
-                background: "color-mix(in srgb, var(--bg-deep) 92%, var(--panel))",
-                color: "var(--ink-muted)",
-                borderColor: "var(--line)",
-                backdropFilter: "blur(8px)",
+                borderColor: "var(--uk-line)",
+                backdropFilter: "blur(10px)",
               }}
             >
               <tr>
-                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Sl No.
                 </th>
-                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   DOB
                 </th>
-                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide">
+                <th className="uk-square-sticky-client px-3 py-3.5 text-[11px] font-semibold uppercase tracking-wide">
                   Client Name
                 </th>
-                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Site No.
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
-                  Price
-                </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Sqft
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
-                  SR
-                </th>
-                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
-                  Facing
-                </th>
-                <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide">
+                <th className="px-3 py-3.5 text-[11px] font-semibold uppercase tracking-wide">
                   Realtors
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   To AS
                   <br />
                   Booking
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Total Cash
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Mr. D Kantha (W)
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   D KANTHA Cash
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   BSP Excess Cash
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Total without AS
                 </th>
-                <th className="px-3 py-3 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                <th className="px-3 py-3.5 text-right text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                   Reg cash + W
                 </th>
                 {showActions ? (
-                  <th className="px-3 py-3 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
+                  <th className="px-3 py-3.5 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap">
                     Actions
                   </th>
                 ) : null}
@@ -2059,7 +2625,7 @@ export function UkSquarePanel({
               {rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={showActions ? 17 : 16}
+                    colSpan={showActions ? 14 : 13}
                     className="px-6 py-14 text-center"
                   >
                     <p className="text-sm font-semibold" style={{ color: "var(--ink)" }}>
@@ -2109,14 +2675,16 @@ export function UkSquarePanel({
                   return (
                   <tr
                     key={`site-${row.siteNo || "x"}-${row.slNo}`}
-                    className="border-t cursor-pointer transition-colors duration-150 hover:bg-[var(--accent-soft)]"
+                    className="border-t cursor-pointer"
                     style={{
-                      borderColor: "var(--line)",
+                      borderColor: "var(--uk-line)",
                       background: payPending > 0
                         ? "var(--warn-soft)"
                         : cancelled
                           ? "var(--danger-soft)"
-                          : undefined,
+                          : regDone
+                            ? "var(--uk-green-soft)"
+                            : "var(--uk-card)",
                     }}
                     onClick={() => {
                       setMenuSlNo(null);
@@ -2124,16 +2692,28 @@ export function UkSquarePanel({
                     }}
                     title={rowTitle}
                   >
-                    <td className="px-3 py-3 tabular-nums whitespace-nowrap">{row.slNo}</td>
-                    <td className="px-3 py-3 whitespace-nowrap" style={{ color: "var(--ink-muted)" }}>
+                    <td className="px-3 py-3.5 tabular-nums whitespace-nowrap">{row.slNo}</td>
+                    <td className="px-3 py-3.5 whitespace-nowrap" style={{ color: "var(--uk-muted)" }}>
                       {row.dob || "—"}
                     </td>
                     <td
-                      className="px-3 py-3 font-medium whitespace-pre-line"
+                      className="uk-square-sticky-client px-3 py-3.5 font-medium whitespace-pre-line"
                       title={rowTitle}
                     >
                       <span className="inline-flex flex-wrap items-center gap-2">
-                        <span title={rowTitle}>{row.clientName}</span>
+                        <button
+                          type="button"
+                          title="View customer info"
+                          className="text-left underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                          style={{ color: "var(--accent)" }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuSlNo(null);
+                            setCustomerInfo(row);
+                          }}
+                        >
+                          {row.clientName}
+                        </button>
                         {row.status === "pending" ? (
                           <span
                             className="rounded px-1.5 py-0.5 text-[11px] font-semibold"
@@ -2148,6 +2728,14 @@ export function UkSquarePanel({
                             style={{ color: "var(--warn)", background: "var(--panel)" }}
                           >
                             {payPending} to approve
+                          </span>
+                        ) : null}
+                        {regDone && !cancelled ? (
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[11px] font-semibold"
+                            style={{ color: "var(--accent)", background: "var(--panel)" }}
+                          >
+                            Reg
                           </span>
                         ) : null}
                         {cancelled ? (
@@ -2187,23 +2775,25 @@ export function UkSquarePanel({
                         )}
                       </span>
                     </td>
-                    <td className="px-3 py-3 whitespace-nowrap font-semibold">{row.siteNo || "—"}</td>
-                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
-                      {row.price == null ? "—" : row.price}
+                    <td
+                      className="px-3 py-3.5 whitespace-nowrap font-semibold"
+                      style={regDone && !cancelled ? { color: "var(--uk-green)" } : undefined}
+                    >
+                      {row.siteNo || "—"}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
-                      {row.sqft == null ? "—" : row.sqft}
+                    <td className="px-3 py-3.5 text-right tabular-nums whitespace-nowrap">
+                      {row.sqft == null
+                        ? "—"
+                        : new Intl.NumberFormat("en-IN", {
+                            maximumFractionDigits: 0,
+                          }).format(row.sqft)}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
-                      {row.srValue ?? 1200}
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap">{row.facing || "—"}</td>
-                    <td className="px-3 py-3">{row.realtors || "—"}</td>
-                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3.5">{row.realtors || "—"}</td>
+                    <td className="px-3 py-3.5 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.toAsBooking)}
                     </td>
                     <td
-                      className="px-3 py-3 text-right tabular-nums whitespace-nowrap"
+                      className="px-3 py-3.5 text-right tabular-nums whitespace-nowrap"
                       style={
                         isTotalCashUnallocated(row.others, row.dKantha, row.bsp, row.regAmount)
                           ? { color: "var(--danger)", fontWeight: 600 }
@@ -2222,20 +2812,20 @@ export function UkSquarePanel({
                     >
                       {formatInr(row.others)}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3.5 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.mrDKantha)}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3.5 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.dKantha)}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
+                    <td className="px-3 py-3.5 text-right tabular-nums whitespace-nowrap">
                       {formatInr(row.bsp)}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums font-medium whitespace-nowrap">
+                    <td className="px-3 py-3.5 text-right tabular-nums font-medium whitespace-nowrap">
                       {formatInr(row.total)}
                     </td>
                     <td
-                      className="px-3 py-3 text-right tabular-nums whitespace-nowrap"
+                      className="px-3 py-3.5 text-right tabular-nums whitespace-nowrap"
                       style={row.regPending ? { color: "var(--warn)", fontWeight: 600 } : undefined}
                       title={
                         row.regPending
@@ -2251,7 +2841,7 @@ export function UkSquarePanel({
                     </td>
                     {showActions ? (
                       <td
-                        className="relative px-3 py-3 whitespace-nowrap"
+                        className="relative px-3 py-3.5 whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div
@@ -2343,49 +2933,52 @@ export function UkSquarePanel({
             </tbody>
             {rows.length > 0 ? (
               <tfoot
-                className="sticky bottom-0 z-10"
-                style={{ background: "var(--bg-deep)", color: "var(--ink)" }}
+                className="sticky bottom-0 z-20"
+                style={{
+                  background: "var(--uk-green-soft)",
+                  color: "var(--uk-ink)",
+                  boxShadow: "0 -6px 16px rgba(29,29,31,0.06)",
+                }}
               >
-                <tr className="border-t-2" style={{ borderColor: "var(--line)" }}>
+                <tr className="border-t" style={{ borderColor: "var(--uk-line)" }}>
                   <td
-                    colSpan={5}
-                    className="px-3 py-2.5 text-right text-sm font-semibold whitespace-nowrap"
+                    colSpan={4}
+                    className="uk-square-sticky-client px-3 py-3 text-right text-sm font-semibold whitespace-nowrap"
+                    style={{ background: "var(--uk-green-soft)" }}
                   >
                     Total
                   </td>
-                  <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
+                  <td className="px-3 py-3 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
                     {new Intl.NumberFormat("en-IN", {
                       maximumFractionDigits: 0,
                     }).format(sheetTotals.sqft)}
                   </td>
-                  <td className="px-3 py-2.5" />
-                  <td className="px-3 py-2.5" />
-                  <td className="px-3 py-2.5" />
-                  <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
+                  <td className="px-3 py-3" />
+                  <td className="px-3 py-3 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
                     {formatInr(sheetTotals.booking)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
+                  <td className="px-3 py-3 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
                     {formatInr(sheetTotals.others)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
+                  <td className="px-3 py-3 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
                     {formatInr(sheetTotals.kantha)}
                   </td>
                   <td
-                    className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap"
+                    className="px-3 py-3 text-right text-sm font-semibold tabular-nums whitespace-nowrap"
                     title="Sum of site D KANTHA Cash (excludes Advance)"
                   >
                     {formatInr(sheetTotals.dKanthaCash)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
+                  <td className="px-3 py-3 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
                     {formatInr(sheetTotals.bsp)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
+                  <td className="px-3 py-3 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
                     {formatInr(sheetTotals.total)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
+                  <td className="px-3 py-3 text-right text-sm font-semibold tabular-nums whitespace-nowrap">
                     {formatInr(sheetTotals.reg)}
                   </td>
-                  {showActions ? <td className="px-3 py-2.5" /> : null}
+                  {showActions ? <td className="px-3 py-3" /> : null}
                 </tr>
               </tfoot>
             ) : null}
@@ -2394,12 +2987,67 @@ export function UkSquarePanel({
       </div>
       ) : null}
 
+      {customerInfo ? (
+        <UkSquareCustomerModal
+          key={`customer-${customerInfo.slNo}`}
+          booking={customerInfo}
+          canEdit={canAdd || isBoss}
+          busy={busy}
+          onClose={() => setCustomerInfo(null)}
+          onSave={
+            canAdd || isBoss
+              ? async ({ phone, birthDate }) => {
+                  setBusy(true);
+                  try {
+                    const {
+                      data: { user },
+                    } = await supabase.auth.getUser();
+                    const status =
+                      customerInfo.status === "pending" ? "pending" : "approved";
+                    const next: BookingRow = {
+                      ...customerInfo,
+                      phone,
+                      birthDate,
+                    };
+                    if (customerInfo.dbId) {
+                      const { error } = await supabase
+                        .from("uk_square_bookings")
+                        .update({
+                          phone,
+                          birth_date: birthDate,
+                        })
+                        .eq("id", customerInfo.dbId);
+                      if (error) throw new Error(error.message);
+                    } else {
+                      const payload = bookingPayload(
+                        next,
+                        user?.id ?? null,
+                        status,
+                      );
+                      const { error } = await supabase
+                        .from("uk_square_bookings")
+                        .insert(payload);
+                      if (error) throw new Error(error.message);
+                    }
+                    await loadBookings();
+                    setCustomerInfo(null);
+                  } finally {
+                    setBusy(false);
+                  }
+                }
+              : undefined
+          }
+        />
+      ) : null}
+
       {(showAdd && canAdd) || editing ? (
         <UkSquareAddModal
           key={editing ? `edit-${editing.slNo}` : "add"}
           nextSlNo={nextSlNo}
           initial={editing}
           busy={busy}
+          isBoss={isBoss}
+          cdrSites={cdrSites}
           onClose={() => {
             setShowAdd(false);
             setEditing(null);
@@ -2492,6 +3140,8 @@ export function UkSquarePanel({
           }
         />
       ) : null}
-    </section>
+      </div>
+      {detailDrawer}
+    </div>
   );
 }

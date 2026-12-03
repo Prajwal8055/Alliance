@@ -11,6 +11,7 @@ import { NoticeModal } from "@/components/notice-modal";
 import { ProfilePanel } from "@/components/profile-panel";
 import { StatementPanel } from "@/components/statement-panel";
 import { UkSquarePanel } from "@/components/uk-square-panel";
+import { SafetyPanel } from "@/components/safety-panel";
 import { UsersPanel } from "@/components/users-panel";
 import { VoucherPhotoModal } from "@/components/voucher-photo-modal";
 import {
@@ -44,6 +45,7 @@ type Tab =
   | "advances"
   | "activity"
   | "users"
+  | "safety"
   | "profile"
   | "uk-square";
 
@@ -102,9 +104,17 @@ export function CashBookApp({
   const [logs, setLogs] = useState(initialLogs);
   const [currentProfile, setCurrentProfile] = useState(profile);
   const [tab, setTab] = useState<Tab>(() =>
-    profile.role === "boss" ? "statement" : "receipts",
+    profile.role === "boss" || profile.role === "accounts" ? "statement" : "receipts",
   );
-  const [ukSquarePage, setUkSquarePage] = useState<"main" | "reports">("main");
+  const [ukSquarePage, setUkSquarePage] = useState<
+    | "main"
+    | "dashboard"
+    | "customers"
+    | "registration"
+    | "payment-search"
+    | "reports"
+    | "projects"
+  >("main");
   const [ukSquareSiteOpen, setUkSquareSiteOpen] = useState(false);
   const [showApproval, setShowApproval] = useState(false);
   const [showLowBalance, setShowLowBalance] = useState(false);
@@ -133,6 +143,7 @@ export function CashBookApp({
   const isHr = currentProfile.role === "hr";
   const isAccounts = currentProfile.role === "accounts";
   const canOpenUkSquare = isBoss || isAccounts;
+  const cashBookHomeTab: Tab = isBoss || isAccounts ? "statement" : "receipts";
   const today = todayBookDate();
   const isToday = bookDate === today;
   // Accounts may only add/edit on the current cash-book day; Boss/HR can work any open day.
@@ -430,15 +441,12 @@ export function CashBookApp({
     }
   }
 
-  // Boss uses combined statement; Accounts use receipts/vouchers/advances (not statement).
-  // Legacy HR users are treated like Accounts for navigation (no Advances ownership).
+  // Boss + Accounts use the combined statement Cash Book. Legacy HR stays on receipts/vouchers.
   useEffect(() => {
     if (tab === "uk-square") return;
-    if (isBoss && (tab === "receipts" || tab === "vouchers")) {
+    if ((isBoss || isAccounts) && (tab === "receipts" || tab === "vouchers")) {
       setTab("statement");
     } else if (isHr && (tab === "advances" || tab === "statement")) {
-      setTab("receipts");
-    } else if (isAccounts && tab === "statement") {
       setTab("receipts");
     }
   }, [isHr, isAccounts, isBoss, tab]);
@@ -760,11 +768,11 @@ export function CashBookApp({
   }, [supabase]);
 
   useEffect(() => {
-    if (!isBoss) return;
+    if (!isBoss && !isAccounts) return;
     void loadChartHistory().catch(() => {
       /* keep prior series */
     });
-  }, [isBoss, loadChartHistory, bookDate, receipts, vouchers, advances]);
+  }, [isBoss, isAccounts, loadChartHistory, bookDate, receipts, vouchers, advances]);
 
   useEffect(() => {
     if (tab === "advances") {
@@ -797,6 +805,7 @@ export function CashBookApp({
       advanceRepaidToday;
   const isProfileView = tab === "profile";
   const isUsersView = tab === "users" && isBoss;
+  const isSafetyView = tab === "safety" && isBoss;
   const isActivityView = tab === "activity";
 
   useEffect(() => {
@@ -844,7 +853,7 @@ export function CashBookApp({
         title: "Day awaiting approval",
         body: `${formatDisplayDate(bookDate)} is ready for Boss approval.`,
         tone: "warn",
-        onClick: () => setTab(isBoss ? "statement" : "receipts"),
+        onClick: () => setTab(cashBookHomeTab),
       });
     }
     if (day.status === "approved") {
@@ -853,7 +862,7 @@ export function CashBookApp({
         title: "Sheet approved",
         body: `${formatDisplayDate(bookDate)} is locked. Hold Unlock day to reopen.`,
         tone: "info",
-        onClick: () => setTab(isBoss ? "statement" : "receipts"),
+        onClick: () => setTab(cashBookHomeTab),
       });
     }
     if (!rangeActive && closingBalance < 5000) {
@@ -862,7 +871,7 @@ export function CashBookApp({
         title: "Low closing balance",
         body: `Cash is ${formatMoney(closingBalance)} (below ₹5,000).`,
         tone: "danger",
-        onClick: () => setTab(isBoss ? "statement" : "receipts"),
+        onClick: () => setTab(cashBookHomeTab),
       });
     }
     if (isBoss && pendingAdvances.length > 0) {
@@ -882,9 +891,10 @@ export function CashBookApp({
     closingBalance,
     pendingAdvances.length,
     isBoss,
+    cashBookHomeTab,
   ]);
 
-  if (isProfileView || isUsersView || isActivityView) {
+  if (isProfileView || isUsersView || isSafetyView || isActivityView) {
     return (
       <div
         className={`mx-auto flex w-full flex-1 flex-col px-4 py-8 ${
@@ -893,7 +903,7 @@ export function CashBookApp({
       >
         <button
           type="button"
-          onClick={() => setTab(isBoss ? "statement" : "receipts")}
+          onClick={() => setTab(cashBookHomeTab)}
           className="mb-6 inline-flex w-fit items-center gap-2 rounded-full border px-3.5 py-2 text-sm font-semibold transition hover:bg-[var(--bg-deep)]"
           style={{
             borderColor: "var(--line)",
@@ -917,7 +927,7 @@ export function CashBookApp({
               }));
             }}
             onDataWiped={async () => {
-              setTab(isBoss ? "statement" : "receipts");
+              setTab(cashBookHomeTab);
               setBusy(true);
               setMessage(null);
               try {
@@ -933,19 +943,19 @@ export function CashBookApp({
         ) : null}
 
         {isUsersView ? (
-          <div
-            className="rounded-2xl border p-5 shadow-[var(--shadow)]"
-            style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-          >
+          <div className="app-card p-5">
             <UsersPanel />
           </div>
         ) : null}
 
+        {isSafetyView ? (
+          <div className="app-card p-5">
+            <SafetyPanel />
+          </div>
+        ) : null}
+
         {isActivityView ? (
-          <div
-            className="rounded-2xl border p-5 shadow-[var(--shadow)]"
-            style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-          >
+          <div className="app-card p-5">
             <section>
               <h2 className="mb-2 text-2xl font-semibold">Log</h2>
               <p className="mb-4 text-sm" style={{ color: "var(--ink-muted)", fontFamily: "var(--font-body)" }}>
@@ -961,7 +971,7 @@ export function CashBookApp({
 
   const navTabs = (
     [
-      ...(isBoss
+      ...(isBoss || isAccounts
         ? ([["statement", "Cash Book"] as const] as const)
         : ([
             ["receipts", "Receipts"] as const,
@@ -973,61 +983,33 @@ export function CashBookApp({
     ] as const
   );
 
+  const accountMenu = (
+    <AccountMenu
+      profile={currentProfile}
+      isBoss={isBoss}
+      notifications={notifications}
+      onOpenProfile={() => setTab("profile")}
+      onOpenActivity={() => setTab("activity")}
+      onOpenUsers={() => setTab("users")}
+      onOpenSafety={() => setTab("safety")}
+      onSignOut={signOut}
+    />
+  );
+
   return (
     <div className="flex w-full flex-1 flex-col">
       <div
-        className="flex h-16 items-center justify-between gap-3 border-b px-4 sm:px-6"
-        style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+        className={
+          tab === "uk-square" && canOpenUkSquare
+            ? "relative flex w-full flex-1 flex-col"
+            : "mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 py-6 sm:px-6"
+        }
       >
-        {tab === "uk-square" && canOpenUkSquare && !ukSquareSiteOpen ? (
-          <div
-            className="inline-flex rounded-xl border p-1"
-            style={{ borderColor: "var(--line)", background: "var(--bg-deep)" }}
-            role="tablist"
-            aria-label="UK Square pages"
-          >
-            {(
-              [
-                ["main", "Main"],
-                ["reports", "Reports"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={ukSquarePage === id}
-                onClick={() => setUkSquarePage(id)}
-                className="rounded-lg px-4 py-1.5 text-sm font-semibold transition"
-                style={{
-                  background: ukSquarePage === id ? "var(--accent)" : "transparent",
-                  color: ukSquarePage === id ? "#fff" : "var(--ink)",
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div />
-        )}
-        <AccountMenu
-          profile={currentProfile}
-          isBoss={isBoss}
-          notifications={notifications}
-          onOpenProfile={() => setTab("profile")}
-          onOpenActivity={() => setTab("activity")}
-          onOpenUsers={() => setTab("users")}
-          onSignOut={signOut}
-        />
-      </div>
-
-      <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 py-6 sm:px-6">
         {tab !== "uk-square" ? (
           <header className="flex flex-wrap items-end justify-between gap-4">
             <div>
               <h1
-                className="relative inline-flex overflow-hidden rounded-lg text-[30px] font-bold tracking-tight select-none touch-none"
+                className="relative inline-flex overflow-hidden rounded-lg text-[1.85rem] font-semibold tracking-tight select-none touch-none sm:text-[2rem]"
                 style={{ color: "var(--ink)" }}
                 onPointerDown={startTitleHold}
                 onPointerUp={endTitleHold}
@@ -1039,31 +1021,34 @@ export function CashBookApp({
               >
                 <span className="relative z-10 px-0.5">Cash Book</span>
               </h1>
-              <p className="mt-1 text-[13px]" style={{ color: "var(--ink-muted)" }}>
+              <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
                 Receipts and vouchers together like a bank statement.
               </p>
             </div>
-            {navTabs.length > 0 ? (
-              <div
-                className="inline-flex rounded-xl border p-1"
-                style={{ borderColor: "var(--line)", background: "var(--bg-deep)" }}
-              >
-                {navTabs.map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setTab(id)}
-                    className="rounded-lg px-4 py-2 text-sm font-semibold transition"
-                    style={{
-                      background: tab === id ? "var(--accent)" : "transparent",
-                      color: tab === id ? "#fff" : "var(--ink)",
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-3">
+              {navTabs.length > 0 ? (
+                <div
+                  className="inline-flex rounded-[14px] border p-1"
+                  style={{ borderColor: "var(--line)", background: "var(--bg-deep)" }}
+                >
+                  {navTabs.map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setTab(id)}
+                      className="rounded-[11px] px-4 py-2 text-sm font-semibold transition"
+                      style={{
+                        background: tab === id ? "var(--accent)" : "transparent",
+                        color: tab === id ? "#fff" : "var(--ink)",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {accountMenu}
+            </div>
           </header>
         ) : null}
 
@@ -1081,23 +1066,31 @@ export function CashBookApp({
         ) : null}
 
         {tab === "uk-square" && canOpenUkSquare ? (
-          <div className="mt-5">
-            <UkSquarePanel
-              onBack={() => {
-                setUkSquarePage("main");
-                setUkSquareSiteOpen(false);
-                setTab(isBoss ? "statement" : "receipts");
-              }}
-              canAdd={isAccounts || isBoss}
-              canDelete={isBoss}
-              isBoss={isBoss}
-              page={ukSquarePage}
-              onSiteOpenChange={setUkSquareSiteOpen}
-            />
-          </div>
+          <UkSquarePanel
+            onBack={() => {
+              setUkSquarePage("main");
+              setUkSquareSiteOpen(false);
+              setTab(cashBookHomeTab);
+            }}
+            canAdd={isAccounts || isBoss}
+            canDelete={isBoss}
+            isBoss={isBoss}
+            page={ukSquarePage}
+            onPageChange={setUkSquarePage}
+            profileName={currentProfile.full_name?.trim() || "User"}
+            profileRole={isBoss ? "Admin" : isAccounts ? "Accounts" : isHr ? "HR" : "Member"}
+            accountProfile={currentProfile}
+            notifications={notifications}
+            onOpenProfile={() => setTab("profile")}
+            onOpenActivity={() => setTab("activity")}
+            onOpenUsers={() => setTab("users")}
+            onOpenSafety={() => setTab("safety")}
+            onSignOut={signOut}
+            onSiteOpenChange={setUkSquareSiteOpen}
+          />
         ) : null}
 
-        {tab === "statement" && isBoss ? (
+        {tab === "statement" && (isBoss || isAccounts) ? (
           <div className="mt-5">
             <StatementPanel
             bookDate={bookDate}
@@ -1114,15 +1107,35 @@ export function CashBookApp({
             rangeActive={rangeActive}
             dayActionBusy={busy}
             showApprove={canApproveDay}
-            showUnlock={!rangeActive && day.status === "approved"}
+            showUnlock={!rangeActive && isBoss && day.status === "approved"}
             canExport={isBoss}
             canChangeEntryDate={isBoss}
+            canEditOpeningBalance={isBoss && !rangeActive}
+            canMutateEntries={dayOpen || (isBoss && !rangeActive)}
+            rangeMinDate={isAccounts ? ADVANCE_SEARCH_MIN : undefined}
+            rangeMaxDate={isAccounts ? today : undefined}
             onApproveDay={approve}
             onUnlockDay={unlock}
             onRangeFromChange={(date) => {
+              if (isAccounts) {
+                let from = date;
+                if (from < ADVANCE_SEARCH_MIN) from = ADVANCE_SEARCH_MIN;
+                if (from > today) from = today;
+                void applyDateRange(from, from);
+                return;
+              }
               void applyDateRange(date, date);
             }}
             onRangeToChange={(date) => {
+              if (isAccounts) {
+                let to = date;
+                if (to > today) to = today;
+                const from =
+                  rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom;
+                const nextTo = to < from ? from : to;
+                void applyDateRange(from, nextTo);
+                return;
+              }
               const to = date < rangeFrom ? rangeFrom : date;
               void applyDateRange(rangeFrom, to);
             }}
@@ -1145,7 +1158,9 @@ export function CashBookApp({
               await refresh(bookDate);
             }}
             onAddReceipt={async (input) => {
-              const sheetDate = await placeOnSheet(input.entry_date || bookDate);
+              const sheetDate = await placeOnSheet(
+                isAccounts ? today : input.entry_date || bookDate,
+              );
               const { error } = await supabase.from("receipts").insert({
                 book_date: sheetDate,
                 entry_date: sheetDate,
@@ -1158,7 +1173,9 @@ export function CashBookApp({
               await afterEntrySaved(sheetDate);
             }}
             onAddVoucher={async (input) => {
-              const sheetDate = await placeOnSheet(input.entry_date || bookDate);
+              const sheetDate = await placeOnSheet(
+                isAccounts ? today : input.entry_date || bookDate,
+              );
               await createVoucherWithOptionalPhoto({
                 sheetDate,
                 description: input.description,
@@ -1168,7 +1185,9 @@ export function CashBookApp({
               await afterEntrySaved(sheetDate);
             }}
             onUpdateReceipt={async (id, input) => {
-              const sheetDate = await placeOnSheet(input.entry_date || bookDate);
+              const sheetDate = await placeOnSheet(
+                isAccounts ? today : input.entry_date || bookDate,
+              );
               const { error } = await supabase
                 .from("receipts")
                 .update({
@@ -1183,7 +1202,9 @@ export function CashBookApp({
               await afterEntrySaved(sheetDate);
             }}
             onUpdateVoucher={async (id, input) => {
-              const sheetDate = await placeOnSheet(input.entry_date || bookDate);
+              const sheetDate = await placeOnSheet(
+                isAccounts ? today : input.entry_date || bookDate,
+              );
               const { error } = await supabase
                 .from("vouchers")
                 .update({
@@ -1220,7 +1241,7 @@ export function CashBookApp({
       ) : null}
 
       {(tab === "receipts" || tab === "vouchers") ? (
-      <div className="mt-6 rounded-2xl border p-5 shadow-[var(--shadow)]" style={{ borderColor: "var(--line)", background: "var(--panel)" }}>
+      <div className="app-card mt-6 p-5">
         {tab === "receipts" ? (
           <EntriesPanel
             kind="receipt"
@@ -1472,10 +1493,7 @@ export function CashBookApp({
 
       {tab === "advances" && (isAccounts || isBoss) ? (
         <>
-          <div
-            className="mt-6 flex flex-wrap items-end gap-2 rounded-xl border px-3 py-2"
-            style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-          >
+          <div className="app-card mt-6 flex flex-wrap items-end gap-2 px-3 py-2">
             <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
               From
               <input
@@ -1490,7 +1508,7 @@ export function CashBookApp({
                   setRangeFrom(date);
                   setRangeTo(date < rangeTo ? rangeTo : date);
                 }}
-                className="rounded-md border px-3 py-2 text-sm"
+                className="app-input text-sm"
                 style={{ borderColor: "var(--line)", background: "#fff", color: "var(--ink)" }}
               />
             </label>
@@ -1504,7 +1522,7 @@ export function CashBookApp({
                   const date = e.target.value;
                   setRangeTo(date < rangeFrom ? rangeFrom : date);
                 }}
-                className="rounded-md border px-3 py-2 text-sm"
+                className="app-input text-sm"
                 style={{ borderColor: "var(--line)", background: "#fff", color: "var(--ink)" }}
               />
             </label>
@@ -1531,8 +1549,7 @@ export function CashBookApp({
                   }
                 })();
               }}
-              className="rounded-md px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
-              style={{ background: "var(--accent)" }}
+              className="app-btn app-btn-primary disabled:opacity-60"
             >
               Apply
             </button>
@@ -1551,8 +1568,7 @@ export function CashBookApp({
                   }
                 })();
               }}
-              className="rounded-md border px-3 py-2 text-sm font-semibold disabled:opacity-60"
-              style={{ borderColor: "var(--line)", background: "#fff" }}
+              className="app-btn disabled:opacity-60"
             >
               Show all
             </button>
@@ -1563,11 +1579,7 @@ export function CashBookApp({
               ["commission", "Commission advance", commissionAdvances] as const,
             ]
           ).map(([kind, title, rows]) => (
-            <div
-              key={kind}
-              className="mt-6 rounded-2xl border p-5 shadow-[var(--shadow)]"
-              style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-            >
+            <div key={kind} className="app-card mt-6 p-5">
               <AdvancesPanel
                 title={title}
                 rows={rows}
@@ -1641,8 +1653,8 @@ export function CashBookApp({
 
       {(tab === "receipts" || tab === "vouchers" || tab === "advances") ? (
         <div
-          className="mt-6 grid gap-3 rounded-2xl border p-4 sm:grid-cols-4"
-          style={{ borderColor: "var(--line)", background: "var(--panel)", fontFamily: "var(--font-body)" }}
+          className="app-card mt-6 grid gap-3 p-4 sm:grid-cols-4"
+          style={{ fontFamily: "var(--font-body)" }}
         >
           <div>
             <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>

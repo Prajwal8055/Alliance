@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { UkSquarePaymentModal } from "@/components/uk-square-payment-modal";
 import { createClient } from "@/lib/supabase/client";
-import type { UkSquareBooking } from "@/lib/uk-square-data";
+import type {
+  UkSquareBooking,
+  UkSquareCommissionStatus,
+} from "@/lib/uk-square-data";
 import { formatDisplayDate, todayBookDate } from "@/lib/dates";
 import {
   AGREEMENT_LIFE_DAYS,
@@ -38,8 +41,8 @@ type Props = {
   /** Called after payment totals change so the list can refresh. */
   onPaymentsChanged?: () => void | Promise<void>;
   onApproveBooking?: () => void | Promise<void>;
-  /** Accounts or Boss: mark Agreement done. */
-  onApproveAgreement?: () => void | Promise<void>;
+  /** Accounts or Boss: mark Agreement done with agreement date (yyyy-mm-dd). */
+  onApproveAgreement?: (agreementDate: string) => void | Promise<void>;
   /** Boss only: approve final Reg stage with registration date. */
   onSetRegistration?: (registeredOn: string) => void | Promise<void>;
   onSetAgreementNotDone?: () => void | Promise<void>;
@@ -52,7 +55,17 @@ type Props = {
     received: boolean,
     kathaDate?: string,
   ) => void | Promise<void>;
+  /** Accounts or Boss: mark realtor commission as paid (awaits Boss). */
+  onMarkCommissionPaid?: () => void | Promise<void>;
+  /** Boss: approve commission paid. */
+  onApproveCommissionPaid?: () => void | Promise<void>;
 };
+
+function commissionStatusLabel(status: UkSquareCommissionStatus | undefined) {
+  if (status === "paid_pending") return "Awaiting Boss approval";
+  if (status === "approved") return "Commission paid · approved";
+  return "Unpaid";
+}
 
 type DbPay = {
   id: string;
@@ -123,6 +136,8 @@ export function UkSquareDetailModal({
   onCancelSite,
   onSwitchSite,
   onSetKathaReceived,
+  onMarkCommissionPaid,
+  onApproveCommissionPaid,
 }: Props) {
   const supabase = useMemo(() => createClient(), []);
   const [entries, setEntries] = useState<UkSquarePaymentEntry[]>([]);
@@ -143,6 +158,9 @@ export function UkSquareDetailModal({
   const CANCEL_HOLD_MS = 3000;
   const [kathaOn, setKathaOn] = useState(
     () => kathaReceivedOn || todayBookDate(),
+  );
+  const [agreeOn, setAgreeOn] = useState(
+    () => agreementDate || todayBookDate(),
   );
   const [activeCategory, setActiveCategory] =
     useState<UkSquarePaymentCategory | null>(null);
@@ -332,6 +350,10 @@ export function UkSquareDetailModal({
     if (kathaReceivedOn) setKathaOn(kathaReceivedOn);
   }, [kathaReceivedOn]);
 
+  useEffect(() => {
+    if (agreementDate) setAgreeOn(agreementDate);
+  }, [agreementDate]);
+
   async function confirmAndSetKathaReceived() {
     if (!onSetKathaReceived) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(kathaOn.trim())) {
@@ -388,17 +410,24 @@ export function UkSquareDetailModal({
       );
       return;
     }
+    const date = agreeOn.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      window.alert("Enter the agreement date.");
+      return;
+    }
+    const bookingIso = dobToIsoDate(booking.dob || "");
+    if (bookingIso && date < bookingIso) {
+      window.alert("Agreement date cannot be before the booking date.");
+      return;
+    }
     if (
       !window.confirm(
-        `Mark Agreement done for Site ${booking.siteNo || booking.slNo}?` +
-          (agreementDate
-            ? `\n\nPlanned agreement date: ${formatDisplayDate(agreementDate)}.`
-            : ""),
+        `Mark Agreement done for Site ${booking.siteNo || booking.slNo} on ${formatDisplayDate(date)}?`,
       )
     ) {
       return;
     }
-    await onApproveAgreement();
+    await onApproveAgreement(date);
     setAgreeDateOpen(false);
   }
 
@@ -601,13 +630,17 @@ export function UkSquareDetailModal({
           p_amount: seed,
         });
         if (error) throw new Error(error.message);
-        if (cancelled) return;
+        if (cancelled) {
+          seedingRef.current = null;
+          return;
+        }
         await loadEntries();
         await onPaymentsChanged?.();
       } catch {
         seedingRef.current = null;
       } finally {
-        if (!cancelled) setBusy(false);
+        // Always clear — a cancelled effect must not leave Add entry disabled.
+        setBusy(false);
       }
     })();
 
@@ -712,7 +745,7 @@ export function UkSquareDetailModal({
             className="mb-2 text-sm font-semibold"
             style={{ color: "var(--accent)" }}
           >
-            ← Back to UK Square
+            Close
           </button>
           <p
             className="text-base font-semibold uppercase tracking-[0.14em]"
@@ -729,7 +762,7 @@ export function UkSquareDetailModal({
           </h2>
           <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
             Sl {booking.slNo}
-            {booking.dob ? ` · DOB ${booking.dob}` : ""}
+            {booking.dob ? ` · Booked ${booking.dob}` : ""}
             {booking.realtors ? ` · ${booking.realtors}` : ""}
           </p>
           <div className="mt-3 grid max-w-md grid-cols-3 gap-2">
@@ -781,20 +814,108 @@ export function UkSquareDetailModal({
               ) : null}
             </div>
           ) : null}
+          {booking.reference?.trim() ||
+          booking.phone?.trim() ||
+          booking.address?.trim() ? (
+            <div className="mt-2 space-y-0.5 text-sm" style={{ color: "var(--ink)" }}>
+              {booking.reference?.trim() ? (
+                <p>
+                  <span style={{ color: "var(--ink-muted)" }}>Reference · </span>
+                  {booking.reference.trim()}
+                </p>
+              ) : null}
+              {booking.phone?.trim() ? (
+                <p>
+                  <span style={{ color: "var(--ink-muted)" }}>Phone · </span>
+                  {booking.phone.trim()}
+                </p>
+              ) : null}
+              {booking.address?.trim() ? (
+                <p className="whitespace-pre-wrap">
+                  <span style={{ color: "var(--ink-muted)" }}>Address · </span>
+                  {booking.address.trim()}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {booking.remarks?.trim() ? (
             <p className="mt-2 text-sm whitespace-pre-wrap" style={{ color: "var(--ink)" }}>
               <span style={{ color: "var(--ink-muted)" }}>Remarks · </span>
               {booking.remarks.trim()}
             </p>
           ) : null}
-          <p className="mt-2 text-sm" style={{ color: "var(--ink-muted)" }}>
-            Site details stay fixed. Click an amount to view dated cash / bank entries.
-            {canAdd
-              ? isBoss
-                ? " You can add or delete payment lines."
-                : " You can add payment lines (Boss approves)."
-              : " Viewing only."}
-          </p>
+
+          {booking.realtorCommission != null ||
+          booking.commissionRemarks?.trim() ||
+          booking.commissionStatus === "paid_pending" ||
+          booking.commissionStatus === "approved" ? (
+            <div
+              className="mt-4 rounded-xl border px-3.5 py-3"
+              style={{ borderColor: "var(--line)", background: "var(--panel)" }}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p
+                    className="text-[10px] font-semibold uppercase tracking-wide"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    Realtor commission
+                  </p>
+                  <p className="mt-0.5 text-lg font-semibold tabular-nums">
+                    {formatInr(booking.realtorCommission)}
+                  </p>
+                  {booking.commissionRemarks?.trim() ? (
+                    <p className="mt-1 text-sm whitespace-pre-wrap" style={{ color: "var(--ink-muted)" }}>
+                      {booking.commissionRemarks.trim()}
+                    </p>
+                  ) : null}
+                </div>
+                <span
+                  className="rounded-full px-2.5 py-1 text-xs font-semibold"
+                  style={{
+                    color:
+                      booking.commissionStatus === "approved"
+                        ? "var(--accent)"
+                        : booking.commissionStatus === "paid_pending"
+                          ? "var(--warn)"
+                          : "var(--ink-muted)",
+                    background: "var(--bg-deep)",
+                  }}
+                >
+                  {commissionStatusLabel(booking.commissionStatus)}
+                </span>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {booking.realtorCommission != null &&
+                (booking.commissionStatus ?? "unpaid") === "unpaid" &&
+                onMarkCommissionPaid ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onMarkCommissionPaid()}
+                    className="rounded-md px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                    style={{ background: "var(--accent)" }}
+                  >
+                    Mark commission paid
+                  </button>
+                ) : null}
+                {isBoss &&
+                booking.commissionStatus === "paid_pending" &&
+                onApproveCommissionPaid ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onApproveCommissionPaid()}
+                    className="rounded-md px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                    style={{ background: "var(--accent)" }}
+                  >
+                    Approve commission paid
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           {loadError ? (
             <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>
               Could not load payment entries: {loadError}
@@ -930,26 +1051,38 @@ export function UkSquareDetailModal({
                     </div>
                   </div>
                   {agreementCountdown ? (
-                    <span
-                      className="mt-1.5 block h-1.5 overflow-hidden rounded-full"
-                      style={{ background: "var(--bg-deep)" }}
-                      role="progressbar"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={countdownPct}
-                      aria-label="Registration countdown from Agreement done"
-                      title={`Until ${formatDisplayDate(agreementCountdown.deadlineIso)}`}
-                    >
+                    <div className="mt-1.5 space-y-1">
                       <span
-                        className="block h-full rounded-full"
-                        style={{
-                          width: `${countdownPct}%`,
-                          background: agreementCountdown.overdue
-                            ? "var(--danger)"
-                            : "var(--accent)",
-                        }}
-                      />
-                    </span>
+                        className="block h-1.5 overflow-hidden rounded-full"
+                        style={{ background: "var(--bg-deep)" }}
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={countdownPct}
+                        aria-label="Registration countdown from Agreement done"
+                        title={`Agreement ${formatDisplayDate(agreementCountdown.startIso)} → Reg by ${formatDisplayDate(agreementCountdown.deadlineIso)}`}
+                      >
+                        <span
+                          className="block h-full rounded-full"
+                          style={{
+                            width: `${countdownPct}%`,
+                            background: agreementCountdown.overdue
+                              ? "var(--danger)"
+                              : "var(--accent)",
+                          }}
+                        />
+                      </span>
+                      <p
+                        className="text-[11px] tabular-nums"
+                        style={{ color: "var(--ink-muted)" }}
+                      >
+                        Agrm {formatDisplayDate(agreementCountdown.startIso)}
+                        <span className="mx-1" aria-hidden>
+                          ·
+                        </span>
+                        Reg by {formatDisplayDate(agreementCountdown.deadlineIso)}
+                      </p>
+                    </div>
                   ) : null}
                 </div>
 
@@ -1039,14 +1172,32 @@ export function UkSquareDetailModal({
                     )}
                     {agreeDateOpen && canUpdateAgreement ? (
                       <div className="space-y-2 pt-1 pr-3 pb-2.5 pl-10">
-                        {agreementDate ? (
-                          <p className="text-[11px]" style={{ color: "var(--ink-muted)" }}>
-                            Planned {formatDisplayDate(agreementDate)}
-                          </p>
-                        ) : null}
+                        <label
+                          className="block text-[10px] font-semibold"
+                          style={{ color: "var(--ink-muted)" }}
+                        >
+                          Agreement date
+                          <input
+                            type="date"
+                            value={agreeOn}
+                            min={dobToIsoDate(booking.dob || "") || undefined}
+                            onChange={(e) => setAgreeOn(e.target.value)}
+                            disabled={busy}
+                            className="mt-1 block w-full rounded-md border px-2 py-1.5 text-sm"
+                            style={{
+                              borderColor: "var(--line)",
+                              color: "var(--ink)",
+                              background: "var(--bg-deep)",
+                            }}
+                          />
+                        </label>
                         <button
                           type="button"
-                          disabled={busy || !onApproveAgreement}
+                          disabled={
+                            busy ||
+                            !onApproveAgreement ||
+                            !/^\d{4}-\d{2}-\d{2}$/.test(agreeOn.trim())
+                          }
                           onClick={() => void confirmAndApproveAgreement()}
                           className="w-full rounded-md px-2 py-1.5 text-[11px] font-semibold text-white disabled:opacity-60"
                           style={{ background: "var(--accent)" }}
@@ -1362,10 +1513,6 @@ export function UkSquareDetailModal({
         >
           Cash &amp; bank entries
         </h3>
-        <p className="mt-0.5 text-sm" style={{ color: "var(--ink-muted)" }}>
-          Tap a row to open Sl · Date · Amount for that head. BSP Excess Cash = Total Cash − D KANTHA Cash.
-          {!canAdd ? " Viewing only — Accounts or Boss can add entries." : ""}
-        </p>
         {!agreementApproved && !agreementCancelled ? (
           <p
             className="mt-2 text-sm font-medium"

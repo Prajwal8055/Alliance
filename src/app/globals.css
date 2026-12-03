@@ -1,26 +1,30 @@
 @import "tailwindcss";
 
+/* App-wide Apple-inspired theme (matches UK Square) */
 :root {
-  --bg: #f5f1e8;
-  --bg-deep: #ebe4d6;
-  --ink: #24332d;
-  --ink-muted: #758078;
-  --panel: #fffcf6;
-  --line: #ded3c0;
-  --accent: #075c43;
-  --accent-dark: #063c2d;
-  --accent-soft: #e5f2e8;
+  --bg: #f5f6f8;
+  --bg-deep: #eef0f3;
+  --ink: #1d1d1f;
+  --ink-muted: #86868b;
+  --panel: #ffffff;
+  --line: #e5e5ea;
+  --accent: #006b50;
+  --accent-dark: #005340;
+  --accent-soft: #eaf4ef;
   --warn: #9a5b12;
   --warn-soft: #f5e6d0;
   --danger: #b93832;
   --danger-soft: #f3d9d9;
-  --income: #168052;
-  --locked: #4a5560;
-  --locked-soft: #e4e8ec;
-  --gold: #a67c3a;
-  --shadow: 0 10px 28px rgba(36, 51, 45, 0.06);
-  --font-display: var(--font-sans);
-  --font-body: var(--font-sans);
+  --income: #006b50;
+  --locked: #6e6e73;
+  --locked-soft: #f2f2f7;
+  --gold: #8e8e93;
+  --blue: #5575c7;
+  --shadow: 0 1px 2px rgba(29, 29, 31, 0.04), 0 8px 24px rgba(29, 29, 31, 0.06);
+  --radius: 16px;
+  --radius-sm: 11px;
+  --font-display: var(--font-inter), "Inter", system-ui, sans-serif;
+  --font-body: var(--font-inter), "Inter", system-ui, sans-serif;
 }
 
 @theme inline {
@@ -42,8 +46,9 @@ body {
   margin: 0;
   color: var(--ink);
   background: var(--bg);
-  font-family: var(--font-inter), "Inter", system-ui, sans-serif;
+  font-family: var(--font-body);
   font-feature-settings: "tnum" 1;
+  -webkit-font-smoothing: antialiased;
 }
 
 button,
@@ -61,6 +66,86 @@ a {
   font-variant-numeric: tabular-nums;
 }
 
+/* Shared surface primitives */
+.app-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.app-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  padding: 0 0.9rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease,
+    opacity 150ms ease;
+}
+
+.app-btn:hover:not(:disabled) {
+  transform: scale(1.01);
+}
+
+.app-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  outline-offset: 2px;
+}
+
+.app-btn:disabled {
+  opacity: 0.5;
+}
+
+.app-btn-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+
+.app-btn-primary:hover:not(:disabled) {
+  background: var(--accent-dark);
+}
+
+.app-input {
+  min-height: 2.75rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  padding: 0.5rem 0.85rem;
+  outline: none;
+  transition: box-shadow 150ms ease, border-color 150ms ease;
+}
+
+.app-input:focus {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.app-table th {
+  letter-spacing: 0.04em;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: #fafafa;
+}
+
+.app-table tbody tr {
+  transition: background-color 160ms ease;
+}
+
+.app-table tbody tr:hover {
+  background: color-mix(in srgb, var(--accent-soft) 55%, white);
+}
+
 @keyframes unlockPop {
   0% {
     transform: scale(1) rotate(0deg);
@@ -70,5 +155,74 @@ a {
   }
   100% {
     transform: scale(1) rotate(0deg);
+  }
+}
+
+/* UK Square shell — inherits global theme; keeps layout helpers */
+.uk-square-app {
+  --uk-bg: var(--bg);
+  --uk-card: var(--panel);
+  --uk-ink: var(--ink);
+  --uk-muted: var(--ink-muted);
+  --uk-green: var(--accent);
+  --uk-green-soft: var(--accent-soft);
+  --uk-line: var(--line);
+  --uk-blue: var(--blue);
+  --uk-shadow: var(--shadow);
+  --uk-radius: var(--radius);
+  --uk-radius-sm: var(--radius-sm);
+  color: var(--ink);
+  background: var(--bg);
+}
+
+.uk-square-app .uk-card,
+.uk-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.uk-square-app .uk-table th {
+  letter-spacing: 0.04em;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: #fafafa;
+}
+
+.uk-square-app .uk-table tbody tr {
+  transition: background-color 160ms ease;
+}
+
+.uk-square-app .uk-table tbody tr:hover {
+  background: color-mix(in srgb, var(--accent-soft) 55%, white);
+}
+
+.uk-square-sticky-client {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: inherit;
+  box-shadow: 4px 0 8px -6px rgba(29, 29, 31, 0.18);
+}
+
+.uk-square-app .uk-table thead .uk-square-sticky-client {
+  background: #fafafa;
+  z-index: 3;
+}
+
+.uk-square-drawer {
+  animation: ukSquareDrawerIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes ukSquareDrawerIn {
+  from {
+    transform: translateX(18px);
+    opacity: 0.6;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
   }
 }

@@ -42,7 +42,6 @@ function formatBytes(n: number) {
 export function ProfilePanel({ profile, onProfileUpdated, onDataWiped }: Props) {
   const router = useRouter();
   const [fullName, setFullName] = useState(profile.full_name || "");
-  const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -274,10 +273,6 @@ export function ProfilePanel({ profile, onProfileUpdated, onDataWiped }: Props) 
     setMessage(null);
     try {
       const next = password.trim();
-      const current = currentPassword.trim();
-      if (!current) {
-        throw new Error("Current password is required");
-      }
       const policyError = validatePassword(next);
       if (policyError) {
         throw new Error(policyError);
@@ -289,17 +284,13 @@ export function ProfilePanel({ profile, onProfileUpdated, onDataWiped }: Props) 
       const res = await fetch("/api/account/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          currentPassword: current,
-          password: next,
-        }),
+        body: JSON.stringify({ password: next }),
       });
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         throw new Error(body.error || "Failed to change password");
       }
 
-      setCurrentPassword("");
       setPassword("");
       setConfirmPassword("");
       setMessage("Password updated — sign in again with the new password");
@@ -318,16 +309,13 @@ export function ProfilePanel({ profile, onProfileUpdated, onDataWiped }: Props) 
 
   return (
     <section style={{ fontFamily: "var(--font-body)" }}>
-      <div
-        className="overflow-hidden rounded-2xl border shadow-[var(--shadow)]"
-        style={{ borderColor: "var(--line)", background: "var(--panel)" }}
-      >
+      <div className="app-card overflow-hidden">
         <div
           className="border-b px-6 py-8 sm:px-8"
           style={{
             borderColor: "var(--line)",
             background:
-              "linear-gradient(135deg, var(--accent-soft) 0%, var(--panel) 55%, #fff8e8 100%)",
+              "linear-gradient(135deg, var(--accent-soft) 0%, var(--panel) 58%, var(--bg-deep) 100%)",
           }}
         >
           <div className="flex items-center gap-4">
@@ -545,21 +533,9 @@ export function ProfilePanel({ profile, onProfileUpdated, onDataWiped }: Props) 
                 Password
               </h2>
               <p className="mt-0.5 text-sm" style={{ color: "var(--ink-muted)" }}>
-                Confirm your current password, then set a strong new one.
+                Set a strong new password, then confirm it.
               </p>
             </div>
-            <label className="flex flex-col gap-1.5 text-xs font-medium" style={{ color: "var(--ink-muted)" }}>
-              Current password
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="rounded-lg border px-3 py-2.5 text-sm outline-none"
-                style={{ borderColor: "var(--line)", color: "var(--ink)", background: "#fff" }}
-              />
-            </label>
             <label className="flex flex-col gap-1.5 text-xs font-medium" style={{ color: "var(--ink-muted)" }}>
               New password
               <input
@@ -598,7 +574,7 @@ export function ProfilePanel({ profile, onProfileUpdated, onDataWiped }: Props) 
             <div>
               <button
                 type="submit"
-                disabled={busy || wiping || !passwordReady || !currentPassword.trim()}
+                disabled={busy || wiping || !passwordReady}
                 className="rounded-lg px-4 py-2.5 text-sm font-semibold text-white transition disabled:opacity-60"
                 style={{ background: "var(--accent)" }}
               >
