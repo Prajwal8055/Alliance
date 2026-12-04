@@ -46,6 +46,7 @@ type Props = {
     amount: number;
     entry_date: string;
     advance_id?: string;
+    advance_ids?: string[];
   }) => Promise<void>;
   onAddVoucher: (input: {
     description: string;
@@ -68,6 +69,7 @@ type Props = {
   /** Open Add receipt prefilled to recover this approved advance. */
   repayAdvanceRequest?: {
     id: string;
+    ids?: string[];
     person_name: string;
     kind: string;
     amount: number;
@@ -218,6 +220,7 @@ export function StatementPanel({
   const [remarks, setRemarks] = useState("");
   const [amount, setAmount] = useState("");
   const [repayAdvanceId, setRepayAdvanceId] = useState<string | null>(null);
+  const [repayAdvanceIds, setRepayAdvanceIds] = useState<string[]>([]);
   const [repayPersonName, setRepayPersonName] = useState<string | null>(null);
   const [repayOutstanding, setRepayOutstanding] = useState<number | null>(null);
   const [addMorePerson, setAddMorePerson] = useState<string | null>(null);
@@ -252,6 +255,11 @@ export function StatementPanel({
     setAddMoreKind(null);
     setAddKind("receipt");
     setRepayAdvanceId(repayAdvanceRequest.id);
+    setRepayAdvanceIds(
+      repayAdvanceRequest.ids && repayAdvanceRequest.ids.length > 0
+        ? repayAdvanceRequest.ids
+        : [repayAdvanceRequest.id],
+    );
     setRepayPersonName(repayAdvanceRequest.person_name);
     setRepayOutstanding(due);
     setDescription(`${kindLabel} — ${repayAdvanceRequest.person_name}`);
@@ -273,6 +281,7 @@ export function StatementPanel({
     setEditing(null);
     setOpeningEditOpen(false);
     setRepayAdvanceId(null);
+    setRepayAdvanceIds([]);
     setRepayPersonName(null);
     setRepayOutstanding(null);
     setAddKind("voucher");
@@ -631,6 +640,7 @@ export function StatementPanel({
     setRemarks("");
     setAmount("");
     setRepayAdvanceId(null);
+    setRepayAdvanceIds([]);
     setRepayPersonName(null);
     setRepayOutstanding(null);
     setAddMorePerson(null);
@@ -666,6 +676,8 @@ export function StatementPanel({
       amount: amt,
       entry_date: canChangeEntryDate ? entryDate || bookDate : bookDate,
       advance_id: addKind === "receipt" ? repayAdvanceId || undefined : undefined,
+      advance_ids:
+        addKind === "receipt" && repayAdvanceIds.length > 0 ? repayAdvanceIds : undefined,
       advance_more:
         addKind === "voucher" && addMorePerson
           ? { person_name: addMorePerson, kind: addMoreKind || "salary" }

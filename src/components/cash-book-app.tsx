@@ -103,6 +103,7 @@ export function CashBookApp({
   const [recoverableAdvances, setRecoverableAdvances] = useState<Advance[]>([]);
   const [repayAdvanceRequest, setRepayAdvanceRequest] = useState<{
     id: string;
+    ids?: string[];
     person_name: string;
     kind: string;
     amount: number;
@@ -1197,13 +1198,41 @@ export function CashBookApp({
                 created_by: currentProfile.id,
               });
               if (error) throw error;
-              if (input.advance_id) {
-                const { error: advError } = await supabase.rpc("apply_receipt_to_advance", {
-                  p_advance_id: input.advance_id,
-                  p_amount: input.amount,
-                  p_date: sheetDate,
-                });
-                if (advError) throw advError;
+              if (input.advance_id || (input.advance_ids && input.advance_ids.length > 0)) {
+                const ids =
+                  input.advance_ids && input.advance_ids.length > 0
+                    ? input.advance_ids
+                    : input.advance_id
+                      ? [input.advance_id]
+                      : [];
+                const { data: targetRows, error: loadErr } = await supabase
+                  .from("advances")
+                  .select("id, amount, repaid_amount, status, book_date, created_at")
+                  .in("id", ids)
+                  .eq("status", "approved");
+                if (loadErr) throw loadErr;
+                const ordered = [...(targetRows ?? [])].sort((a, b) =>
+                  `${a.book_date}T${a.created_at}`.localeCompare(
+                    `${b.book_date}T${b.created_at}`,
+                  ),
+                );
+                let remaining = Number(input.amount);
+                for (const row of ordered) {
+                  if (remaining <= 0.001) break;
+                  const due = Math.max(
+                    0,
+                    Number(row.amount) - Number(row.repaid_amount ?? 0),
+                  );
+                  if (due <= 0) continue;
+                  const applyAmt = Math.min(remaining, due);
+                  const { error: advError } = await supabase.rpc("apply_receipt_to_advance", {
+                    p_advance_id: row.id,
+                    p_amount: applyAmt,
+                    p_date: sheetDate,
+                  });
+                  if (advError) throw advError;
+                  remaining -= applyAmt;
+                }
                 await loadActiveAdvanceNames();
                 await loadBrowseAdvances(
                   rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom,
@@ -1680,13 +1709,31 @@ export function CashBookApp({
                     rangeTo,
                   );
                 }}
-                onRepay={(row) => {
+                onRepay={(row, related = [row]) => {
+                  const approved = related
+                    .filter((r) => r.status === "approved")
+                    .sort((a, b) =>
+                      `${a.entry_date}T${a.created_at}`.localeCompare(
+                        `${b.entry_date}T${b.created_at}`,
+                      ),
+                    );
+                  const withDue = approved.filter(
+                    (r) =>
+                      Math.max(0, Number(r.amount) - Number(r.repaid_amount ?? 0)) > 0,
+                  );
+                  const targets = withDue.length > 0 ? withDue : approved;
+                  const amount = related.reduce((s, r) => s + Number(r.amount), 0);
+                  const repaid_amount = related.reduce(
+                    (s, r) => s + Number(r.repaid_amount ?? 0),
+                    0,
+                  );
                   setRepayAdvanceRequest({
-                    id: row.id,
+                    id: (targets[0] ?? row).id,
+                    ids: targets.map((r) => r.id),
                     person_name: row.person_name,
                     kind: row.kind ?? "salary",
-                    amount: Number(row.amount),
-                    repaid_amount: row.repaid_amount,
+                    amount,
+                    repaid_amount,
                   });
                   setTab("statement");
                 }}
@@ -1697,43 +1744,81 @@ export function CashBookApp({
                   });
                   setTab("statement");
                 }}
-                onFetchRepayments={async (row) => {
+                onFetchRepayments={async (row, related = [row]) => {
                   const kindLabel =
                     (row.kind ?? "salary") === "commission"
                       ? "Advance commission"
                       : "Advance salary";
                   const description = `${kindLabel} — ${row.person_name}`;
+                  const lines: { date: string; amount: number; via: string }[] = related
+                    .slice()
+                    .sort((a, b) =>
+                      `${a.entry_date}T${a.created_at}`.localeCompare(
+                        `${b.entry_date}T${b.created_at}`,
+                      ),
+                    )
+                    .map((r) => ({
+                      date: r.entry_date,
+                      amount: Number(r.amount),
+                      via: "Advance",
+                    }));
                   const { data, error } = await supabase
                     .from("receipts")
                     .select("entry_date, amount, description")
                     .eq("description", description)
                     .order("entry_date", { ascending: true });
                   if (error) throw error;
-                  const lines = (data ?? []).map((r) => ({
-                    date: r.entry_date,
-                    amount: Number(r.amount),
-                    via: "Receipt",
-                  }));
-                  const receiptTotal = lines.reduce((s, l) => s + l.amount, 0);
-                  const repaid = Number(row.repaid_amount ?? 0);
-                  if (
-                    row.repaid_date &&
-                    repaid > receiptTotal + 0.001 &&
-                    row.repaid_via_receipt === false
-                  ) {
+                  for (const r of data ?? []) {
                     lines.push({
-                      date: row.repaid_date,
-                      amount: repaid - receiptTotal,
-                      via: "Repay",
-                    });
-                  } else if (lines.length === 0 && row.repaid_date && repaid > 0) {
-                    lines.push({
-                      date: row.repaid_date,
-                      amount: repaid,
-                      via: row.repaid_via_receipt ? "Receipt" : "Repay",
+                      date: r.entry_date,
+                      amount: Number(r.amount),
+                      via: "Receipt",
                     });
                   }
-                  return lines;
+                  const receiptTotal = (data ?? []).reduce(
+                    (s, r) => s + Number(r.amount),
+                    0,
+                  );
+                  for (const r of related) {
+                    const repaid = Number(r.repaid_amount ?? 0);
+                    if (
+                      r.repaid_date &&
+                      repaid > 0 &&
+                      r.repaid_via_receipt === false
+                    ) {
+                      // Only add non-receipt repay remainder once for the person group.
+                      continue;
+                    }
+                  }
+                  const nonReceiptRepaid = related.reduce((s, r) => {
+                    if (!r.repaid_date || r.repaid_via_receipt !== false) return s;
+                    return s + Number(r.repaid_amount ?? 0);
+                  }, 0);
+                  if (nonReceiptRepaid > receiptTotal + 0.001) {
+                    const date =
+                      related
+                        .filter((r) => r.repaid_date && r.repaid_via_receipt === false)
+                        .map((r) => r.repaid_date as string)
+                        .sort()
+                        .at(-1) ?? row.repaid_date ?? row.entry_date;
+                    lines.push({
+                      date,
+                      amount: nonReceiptRepaid - receiptTotal,
+                      via: "Repay",
+                    });
+                  } else if ((data ?? []).length === 0) {
+                    for (const r of related) {
+                      const repaid = Number(r.repaid_amount ?? 0);
+                      if (r.repaid_date && repaid > 0) {
+                        lines.push({
+                          date: r.repaid_date,
+                          amount: repaid,
+                          via: r.repaid_via_receipt ? "Receipt" : "Repay",
+                        });
+                      }
+                    }
+                  }
+                  return lines.sort((a, b) => a.date.localeCompare(b.date));
                 }}
                 onUndoRepay={async (id) => {
                   const { data: row, error: fetchErr } = await supabase

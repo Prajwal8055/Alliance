@@ -25,12 +25,27 @@ type Props = {
   onAdd: (input: { person_name: string; amount: number; entry_date: string }) => Promise<void>;
   onApprove: (id: string) => Promise<void>;
   /** Opens Cash Book Add receipt with this advance person preselected. */
-  onRepay: (row: Advance) => void;
+  onRepay: (row: Advance, related?: Advance[]) => void;
   /** Opens Cash Book voucher (money out) to add more advance for this person. */
   onAddMore: (row: Advance) => void;
   onUndoRepay: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onFetchRepayments: (row: Advance) => Promise<AdvanceRepaymentLine[]>;
+  onFetchRepayments: (row: Advance, related: Advance[]) => Promise<AdvanceRepaymentLine[]>;
+};
+
+type PersonGroup = {
+  key: string;
+  person_name: string;
+  entries: Advance[];
+  entry_date: string;
+  status: AdvanceStatus;
+  amount: number;
+  repaid_amount: number;
+  due: number;
+  actionRow: Advance;
+  pendingRows: Advance[];
+  approvedWithDue: Advance[];
+  repaidRows: Advance[];
 };
 
 function outstandingOf(row: Advance) {
@@ -47,6 +62,52 @@ function statusColor(status: AdvanceStatus) {
   if (status === "pending") return "var(--warn)";
   if (status === "approved") return "var(--accent)";
   return "var(--ink-muted)";
+}
+
+function mergeByPerson(rows: Advance[]): PersonGroup[] {
+  const map = new Map<string, Advance[]>();
+  for (const row of rows) {
+    const key = row.person_name.trim().toLowerCase();
+    if (!key) continue;
+    const list = map.get(key) ?? [];
+    list.push(row);
+    map.set(key, list);
+  }
+
+  const groups: PersonGroup[] = [];
+  for (const [key, entries] of map) {
+    const sorted = [...entries].sort((a, b) =>
+      `${a.entry_date}T${a.created_at}`.localeCompare(`${b.entry_date}T${b.created_at}`),
+    );
+    const pendingRows = sorted.filter((r) => r.status === "pending");
+    const approvedWithDue = sorted.filter(
+      (r) => r.status === "approved" && outstandingOf(r) > 0,
+    );
+    const repaidRows = sorted.filter((r) => r.status === "repaid");
+    const amount = sorted.reduce((s, r) => s + Number(r.amount), 0);
+    const repaid_amount = sorted.reduce((s, r) => s + Number(r.repaid_amount ?? 0), 0);
+    const due = sorted.reduce((s, r) => s + (r.status === "repaid" ? 0 : outstandingOf(r)), 0);
+    const status: AdvanceStatus =
+      pendingRows.length > 0 ? "pending" : approvedWithDue.length > 0 || due > 0 ? "approved" : "repaid";
+    const actionRow =
+      approvedWithDue[0] ?? pendingRows[0] ?? repaidRows[repaidRows.length - 1] ?? sorted[0];
+    groups.push({
+      key,
+      person_name: sorted[0].person_name.trim(),
+      entries: sorted,
+      entry_date: sorted[0].entry_date,
+      status,
+      amount,
+      repaid_amount,
+      due,
+      actionRow,
+      pendingRows,
+      approvedWithDue,
+      repaidRows,
+    });
+  }
+
+  return groups.sort((a, b) => a.person_name.localeCompare(b.person_name));
 }
 
 export function AdvancesPanel({
@@ -72,18 +133,19 @@ export function AdvancesPanel({
   const [formOpen, setFormOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [historyRow, setHistoryRow] = useState<Advance | null>(null);
+  const [historyGroup, setHistoryGroup] = useState<PersonGroup | null>(null);
   const [historyLines, setHistoryLines] = useState<AdvanceRepaymentLine[]>([]);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const groups = useMemo(() => mergeByPerson(rows), [rows]);
 
   const blockedKeys = useMemo(
     () => new Set(blockedNames.map((n) => n.trim().toLowerCase()).filter(Boolean)),
     [blockedNames],
   );
   const suggestionNames = useMemo(
-    () =>
-      knownNames.filter((n) => !blockedKeys.has(n.trim().toLowerCase())),
+    () => knownNames.filter((n) => !blockedKeys.has(n.trim().toLowerCase())),
     [knownNames, blockedKeys],
   );
 
@@ -133,13 +195,13 @@ export function AdvancesPanel({
     }
   }
 
-  async function openRepaymentHistory(row: Advance) {
-    setHistoryRow(row);
+  async function openRepaymentHistory(group: PersonGroup) {
+    setHistoryGroup(group);
     setHistoryLines([]);
     setHistoryError(null);
     setHistoryBusy(true);
     try {
-      const lines = await onFetchRepayments(row);
+      const lines = await onFetchRepayments(group.actionRow, group.entries);
       setHistoryLines(lines);
     } catch (err) {
       setHistoryError(err instanceof Error ? err.message : "Could not load repayments");
@@ -149,7 +211,7 @@ export function AdvancesPanel({
   }
 
   function closeRepaymentHistory() {
-    setHistoryRow(null);
+    setHistoryGroup(null);
     setHistoryLines([]);
     setHistoryError(null);
     setHistoryBusy(false);
@@ -257,148 +319,179 @@ export function AdvancesPanel({
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 ? (
+            {groups.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-3 py-8 text-center" style={{ color: "var(--ink-muted)" }}>
                   No {title.toLowerCase()} entries yet.
                 </td>
               </tr>
             ) : null}
-            {rows.map((row, index) => {
-              const due = outstandingOf(row);
-              const displayAmount = row.status === "repaid" ? 0 : due;
+            {groups.map((group, index) => {
+              const displayAmount = group.status === "repaid" ? 0 : group.due;
               return (
-              <tr key={row.id} className="border-t" style={{ borderColor: "var(--line)" }}>
-                <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">{index + 1}</td>
-                <td className="px-3 py-2.5 whitespace-nowrap">
-                  {formatDisplayDate(row.entry_date)}
-                </td>
-                <td className="px-3 py-2.5 font-medium">
-                  <button
-                    type="button"
-                    onClick={() => void openRepaymentHistory(row)}
-                    className="text-left font-medium underline-offset-2 hover:underline"
-                    style={{ color: "var(--ink)" }}
-                    title={`View repayments for ${row.person_name}`}
-                  >
-                    {row.person_name}
-                  </button>
-                </td>
-                <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                  <span className="font-semibold tabular-nums">{formatMoney(displayAmount)}</span>
-                </td>
-                <td className="px-3 py-2.5 whitespace-nowrap">
-                  <span
-                    className="rounded-full px-2 py-0.5 text-xs font-semibold"
-                    style={{
-                      color: statusColor(row.status),
-                      background: "var(--bg-deep)",
-                    }}
-                  >
-                    {statusLabel(row.status)}
-                  </span>
-                </td>
-                <td className="w-0 px-2 py-2.5 whitespace-nowrap">
-                  <div className="flex items-center justify-end gap-1">
-                    {row.status === "pending" && isBoss ? (
-                      <button
-                        type="button"
-                        disabled={saving || busy}
-                        onClick={async () => {
-                          if (!confirm(`Approve advance for ${row.person_name}?`)) return;
-                          setSaving(true);
-                          setError(null);
-                          try {
-                            await onApprove(row.id);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : "Approve failed");
-                          } finally {
-                            setSaving(false);
-                          }
-                        }}
-                        className="rounded-md px-2 py-1 text-xs font-semibold text-white disabled:opacity-60"
-                        style={{ background: "var(--accent)" }}
-                      >
-                        Approve
-                      </button>
+                <tr key={group.key} className="border-t" style={{ borderColor: "var(--line)" }}>
+                  <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">{index + 1}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">
+                    {formatDisplayDate(group.entry_date)}
+                    {group.entries.length > 1 ? (
+                      <span className="ml-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                        ({group.entries.length})
+                      </span>
                     ) : null}
-                    {row.status === "approved" || row.status === "pending" ? (
-                      <button
-                        type="button"
-                        disabled={saving || busy || !canCreate}
-                        onClick={() => onAddMore(row)}
-                        className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
-                        style={{ borderColor: "var(--line)", color: "var(--ink)" }}
-                        title={`Add more advance for ${row.person_name} via voucher (money out)`}
-                      >
-                        Add more
-                      </button>
-                    ) : null}
-                    {row.status === "approved" ? (
-                      <button
-                        type="button"
-                        disabled={saving || busy}
-                        onClick={() => onRepay(row)}
-                        className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
-                        style={{ borderColor: "var(--line)", color: "var(--ink)" }}
-                        title={`Add receipt to recover ${row.person_name}'s advance`}
-                      >
-                        Repay
-                      </button>
-                    ) : null}
-                    {row.status === "repaid" ? (
-                      <button
-                        type="button"
-                        disabled={saving || busy}
-                        onClick={async () => {
-                          if (
-                            !confirm(
-                              `Undo repay for ${row.person_name}? Advance goes back to Approved and cash is marked out again.`,
-                            )
-                          ) {
-                            return;
-                          }
-                          setSaving(true);
-                          setError(null);
-                          try {
-                            await onUndoRepay(row.id);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : "Undo repay failed");
-                          } finally {
-                            setSaving(false);
-                          }
-                        }}
-                        className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
-                        style={{ borderColor: "var(--line)", color: "var(--ink)" }}
-                      >
-                        Undo repay
-                      </button>
-                    ) : null}
-                    {(isBoss || row.status === "pending") ? (
-                      <button
-                        type="button"
-                        disabled={saving || busy}
-                        onClick={async () => {
-                          if (!confirm(`Delete advance for ${row.person_name}?`)) return;
-                          setSaving(true);
-                          setError(null);
-                          try {
-                            await onDelete(row.id);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : "Delete failed");
-                          } finally {
-                            setSaving(false);
-                          }
-                        }}
-                        className="rounded-md px-2 py-1 text-xs font-semibold disabled:opacity-40"
-                        style={{ color: "var(--danger)" }}
-                      >
-                        Delete
-                      </button>
-                    ) : null}
-                  </div>
-                </td>
-              </tr>
+                  </td>
+                  <td className="px-3 py-2.5 font-medium">
+                    <button
+                      type="button"
+                      onClick={() => void openRepaymentHistory(group)}
+                      className="text-left font-medium underline-offset-2 hover:underline"
+                      style={{ color: "var(--ink)" }}
+                      title={`View history for ${group.person_name}`}
+                    >
+                      {group.person_name}
+                    </button>
+                  </td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                    <span className="font-semibold tabular-nums">{formatMoney(displayAmount)}</span>
+                  </td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">
+                    <span
+                      className="rounded-full px-2 py-0.5 text-xs font-semibold"
+                      style={{
+                        color: statusColor(group.status),
+                        background: "var(--bg-deep)",
+                      }}
+                    >
+                      {statusLabel(group.status)}
+                    </span>
+                  </td>
+                  <td className="w-0 px-2 py-2.5 whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1">
+                      {group.pendingRows.length > 0 && isBoss ? (
+                        <button
+                          type="button"
+                          disabled={saving || busy}
+                          onClick={async () => {
+                            const n = group.pendingRows.length;
+                            if (
+                              !confirm(
+                                n > 1
+                                  ? `Approve ${n} advances for ${group.person_name}?`
+                                  : `Approve advance for ${group.person_name}?`,
+                              )
+                            ) {
+                              return;
+                            }
+                            setSaving(true);
+                            setError(null);
+                            try {
+                              for (const row of group.pendingRows) {
+                                await onApprove(row.id);
+                              }
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Approve failed");
+                            } finally {
+                              setSaving(false);
+                            }
+                          }}
+                          className="rounded-md px-2 py-1 text-xs font-semibold text-white disabled:opacity-60"
+                          style={{ background: "var(--accent)" }}
+                        >
+                          Approve
+                        </button>
+                      ) : null}
+                      {group.status === "approved" || group.status === "pending" ? (
+                        <button
+                          type="button"
+                          disabled={saving || busy || !canCreate}
+                          onClick={() => onAddMore(group.actionRow)}
+                          className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
+                          style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                          title={`Add more advance for ${group.person_name} via voucher (money out)`}
+                        >
+                          Add more
+                        </button>
+                      ) : null}
+                      {group.approvedWithDue.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={saving || busy}
+                          onClick={() => onRepay(group.actionRow, group.entries)}
+                          className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
+                          style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                          title={`Add receipt to recover ${group.person_name}'s advance`}
+                        >
+                          Repay
+                        </button>
+                      ) : null}
+                      {group.status === "repaid" && group.repaidRows.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={saving || busy}
+                          onClick={async () => {
+                            if (
+                              !confirm(
+                                `Undo repay for ${group.person_name}? Advance goes back to Approved and cash is marked out again.`,
+                              )
+                            ) {
+                              return;
+                            }
+                            setSaving(true);
+                            setError(null);
+                            try {
+                              for (const row of group.repaidRows) {
+                                await onUndoRepay(row.id);
+                              }
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Undo repay failed");
+                            } finally {
+                              setSaving(false);
+                            }
+                          }}
+                          className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
+                          style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                        >
+                          Undo repay
+                        </button>
+                      ) : null}
+                      {isBoss || group.pendingRows.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={saving || busy}
+                          onClick={async () => {
+                            const deletable = isBoss
+                              ? group.entries
+                              : group.pendingRows;
+                            const n = deletable.length;
+                            if (
+                              !confirm(
+                                n > 1
+                                  ? `Delete ${n} advances for ${group.person_name}?`
+                                  : `Delete advance for ${group.person_name}?`,
+                              )
+                            ) {
+                              return;
+                            }
+                            setSaving(true);
+                            setError(null);
+                            try {
+                              for (const row of deletable) {
+                                await onDelete(row.id);
+                              }
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Delete failed");
+                            } finally {
+                              setSaving(false);
+                            }
+                          }}
+                          className="rounded-md px-2 py-1 text-xs font-semibold disabled:opacity-40"
+                          style={{ color: "var(--danger)" }}
+                        >
+                          Delete
+                        </button>
+                      ) : null}
+                    </div>
+                  </td>
+                </tr>
               );
             })}
           </tbody>
@@ -407,15 +500,20 @@ export function AdvancesPanel({
 
       <div className="mt-4 flex flex-wrap gap-4 text-sm" style={{ color: "var(--ink-muted)" }}>
         <p>
-          Pending: <span className="font-semibold" style={{ color: "var(--ink)" }}>{formatMoney(totalPending)}</span>
+          Pending:{" "}
+          <span className="font-semibold" style={{ color: "var(--ink)" }}>
+            {formatMoney(totalPending)}
+          </span>
         </p>
         <p>
           Approved / out:{" "}
-          <span className="font-semibold" style={{ color: "var(--danger)" }}>{formatMoney(totalOut)}</span>
+          <span className="font-semibold" style={{ color: "var(--danger)" }}>
+            {formatMoney(totalOut)}
+          </span>
         </p>
       </div>
 
-      {historyRow && typeof document !== "undefined"
+      {historyGroup && typeof document !== "undefined"
         ? createPortal(
             <div
               className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -437,13 +535,14 @@ export function AdvancesPanel({
                       className="text-lg font-semibold"
                       style={{ color: "var(--ink)" }}
                     >
-                      {historyRow.person_name}
+                      {historyGroup.person_name}
                     </h3>
                     <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
-                      Advance {formatMoney(historyRow.amount)} · due{" "}
-                      {formatMoney(
-                        historyRow.status === "repaid" ? 0 : outstandingOf(historyRow),
-                      )}
+                      Advance {formatMoney(historyGroup.amount)} · due{" "}
+                      {formatMoney(historyGroup.status === "repaid" ? 0 : historyGroup.due)}
+                      {historyGroup.entries.length > 1
+                        ? ` · ${historyGroup.entries.length} entries`
+                        : ""}
                     </p>
                   </div>
                   <button
@@ -456,7 +555,10 @@ export function AdvancesPanel({
                   </button>
                 </div>
 
-                <div className="mt-4 overflow-hidden rounded-xl border" style={{ borderColor: "var(--line)" }}>
+                <div
+                  className="mt-4 overflow-hidden rounded-xl border"
+                  style={{ borderColor: "var(--line)" }}
+                >
                   <table className="min-w-full text-left text-sm">
                     <thead style={{ background: "var(--bg-deep)", color: "var(--ink-muted)" }}>
                       <tr>
@@ -468,25 +570,41 @@ export function AdvancesPanel({
                     <tbody>
                       {historyBusy ? (
                         <tr>
-                          <td colSpan={3} className="px-3 py-6 text-center" style={{ color: "var(--ink-muted)" }}>
+                          <td
+                            colSpan={3}
+                            className="px-3 py-6 text-center"
+                            style={{ color: "var(--ink-muted)" }}
+                          >
                             Loading…
                           </td>
                         </tr>
                       ) : historyError ? (
                         <tr>
-                          <td colSpan={3} className="px-3 py-6 text-center" style={{ color: "var(--danger)" }}>
+                          <td
+                            colSpan={3}
+                            className="px-3 py-6 text-center"
+                            style={{ color: "var(--danger)" }}
+                          >
                             {historyError}
                           </td>
                         </tr>
                       ) : historyLines.length === 0 ? (
                         <tr>
-                          <td colSpan={3} className="px-3 py-6 text-center" style={{ color: "var(--ink-muted)" }}>
-                            No repayments yet.
+                          <td
+                            colSpan={3}
+                            className="px-3 py-6 text-center"
+                            style={{ color: "var(--ink-muted)" }}
+                          >
+                            No history yet.
                           </td>
                         </tr>
                       ) : (
                         historyLines.map((line, i) => (
-                          <tr key={`${line.date}-${i}`} className="border-t" style={{ borderColor: "var(--line)" }}>
+                          <tr
+                            key={`${line.date}-${line.via}-${i}`}
+                            className="border-t"
+                            style={{ borderColor: "var(--line)" }}
+                          >
                             <td className="px-3 py-2.5 whitespace-nowrap">
                               {formatDisplayDate(line.date)}
                             </td>
