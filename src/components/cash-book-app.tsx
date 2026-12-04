@@ -26,6 +26,7 @@ import { clearSessionActivity, useIdleLogout } from "@/hooks/use-idle-logout";
 import { createClient } from "@/lib/supabase/client";
 import type {
   Advance,
+  AdvanceRepayRequest,
   AuditLog,
   CashBookDay,
   Profile,
@@ -101,6 +102,9 @@ export function CashBookApp({
     { kind: string; person_name: string }[]
   >([]);
   const [recoverableAdvances, setRecoverableAdvances] = useState<Advance[]>([]);
+  const [pendingRepayRequests, setPendingRepayRequests] = useState<AdvanceRepayRequest[]>(
+    [],
+  );
   const [repayAdvanceRequest, setRepayAdvanceRequest] = useState<{
     id: string;
     ids?: string[];
@@ -118,6 +122,14 @@ export function CashBookApp({
   } | null>(null);
   const clearAddMoreAdvanceRequest = useCallback(() => {
     setAddMoreAdvanceRequest(null);
+  }, []);
+  const [cashBookJumpRequest, setCashBookJumpRequest] = useState<{
+    date: string;
+    search: string;
+    filter: "all" | "receipts" | "vouchers" | "advances";
+  } | null>(null);
+  const clearCashBookJumpRequest = useCallback(() => {
+    setCashBookJumpRequest(null);
   }, []);
   const [logs, setLogs] = useState(initialLogs);
   const [currentProfile, setCurrentProfile] = useState(profile);
@@ -257,6 +269,20 @@ export function CashBookApp({
     setProfileNames(map);
   }, [supabase]);
 
+  const loadPendingRepayRequests = useCallback(async () => {
+    const { data, error } = await supabase
+      .from("advance_repay_requests")
+      .select("*")
+      .eq("status", "pending")
+      .order("created_at", { ascending: true });
+    if (error) {
+      // Table may not exist until migration 063 is applied.
+      setPendingRepayRequests([]);
+      return;
+    }
+    setPendingRepayRequests((data as AdvanceRepayRequest[]) ?? []);
+  }, [supabase]);
+
   const loadActiveAdvanceNames = useCallback(async () => {
     const [{ data: activeRows }, { data: approvedRows }] = await Promise.all([
       supabase
@@ -272,7 +298,8 @@ export function CashBookApp({
       })),
     );
     setRecoverableAdvances((approvedRows as Advance[]) ?? []);
-  }, [supabase]);
+    await loadPendingRepayRequests();
+  }, [supabase, loadPendingRepayRequests]);
 
   useEffect(() => {
     void loadProfiles();
@@ -901,6 +928,15 @@ export function CashBookApp({
         onClick: () => setTab("advances"),
       });
     }
+    if (isBoss && pendingRepayRequests.length > 0) {
+      items.push({
+        id: "adv-repay-pending",
+        title: `${pendingRepayRequests.length} repay${pendingRepayRequests.length === 1 ? "" : "s"} pending`,
+        body: "Open Advances to approve repay requests.",
+        tone: "warn",
+        onClick: () => setTab("advances"),
+      });
+    }
     return items;
   }, [
     day.status,
@@ -908,6 +944,7 @@ export function CashBookApp({
     rangeActive,
     closingBalance,
     pendingAdvances.length,
+    pendingRepayRequests.length,
     isBoss,
     cashBookHomeTab,
   ]);
@@ -1185,10 +1222,46 @@ export function CashBookApp({
             onRepayAdvanceRequestHandled={clearRepayAdvanceRequest}
             addMoreAdvanceRequest={addMoreAdvanceRequest}
             onAddMoreAdvanceRequestHandled={clearAddMoreAdvanceRequest}
+            jumpToRequest={cashBookJumpRequest}
+            onJumpToRequestHandled={clearCashBookJumpRequest}
+            requireAdvanceApproval={isAccounts}
             onAddReceipt={async (input) => {
               const sheetDate = await placeOnSheet(
                 isAccounts ? today : input.entry_date || bookDate,
               );
+              const ids =
+                input.advance_ids && input.advance_ids.length > 0
+                  ? input.advance_ids
+                  : input.advance_id
+                    ? [input.advance_id]
+                    : [];
+
+              // Accounts repay → pending Boss approval (no cash movement yet).
+              if (input.request_approval && ids.length > 0) {
+                const personMatch = input.description.match(/—\s*(.+)$/);
+                const person_name = personMatch?.[1]?.trim() || "Unknown";
+                const kind = /commission/i.test(input.description)
+                  ? "commission"
+                  : "salary";
+                const { error } = await supabase.from("advance_repay_requests").insert({
+                  person_name,
+                  kind,
+                  amount: input.amount,
+                  entry_date: sheetDate,
+                  description: input.description,
+                  remarks: input.remarks,
+                  advance_ids: ids,
+                  created_by: currentProfile.id,
+                  status: "pending",
+                });
+                if (error) throw error;
+                await loadPendingRepayRequests();
+                setMessage(
+                  `Repay for ${person_name} sent for Boss approval (${formatMoney(input.amount)}).`,
+                );
+                return;
+              }
+
               const { error } = await supabase.from("receipts").insert({
                 book_date: sheetDate,
                 entry_date: sheetDate,
@@ -1198,13 +1271,7 @@ export function CashBookApp({
                 created_by: currentProfile.id,
               });
               if (error) throw error;
-              if (input.advance_id || (input.advance_ids && input.advance_ids.length > 0)) {
-                const ids =
-                  input.advance_ids && input.advance_ids.length > 0
-                    ? input.advance_ids
-                    : input.advance_id
-                      ? [input.advance_id]
-                      : [];
+              if (ids.length > 0) {
                 const { data: targetRows, error: loadErr } = await supabase
                   .from("advances")
                   .select("id, amount, repaid_amount, status, book_date, created_at")
@@ -1247,16 +1314,31 @@ export function CashBookApp({
               );
               // Additional advance via voucher UI — store as advance only (no voucher row).
               if (input.advance_more) {
-                const { error } = await supabase.from("advances").insert({
-                  book_date: sheetDate,
-                  entry_date: sheetDate,
-                  kind: input.advance_more.kind === "commission" ? "commission" : "salary",
-                  person_name: input.advance_more.person_name,
-                  amount: input.amount,
-                  created_by: currentProfile.id,
-                  status: "pending",
-                });
+                const { data: created, error } = await supabase
+                  .from("advances")
+                  .insert({
+                    book_date: sheetDate,
+                    entry_date: sheetDate,
+                    kind:
+                      input.advance_more.kind === "commission" ? "commission" : "salary",
+                    person_name: input.advance_more.person_name,
+                    amount: input.amount,
+                    created_by: currentProfile.id,
+                    status: "pending",
+                  })
+                  .select("id")
+                  .single();
                 if (error) throw error;
+                if (isBoss && created?.id) {
+                  const { error: apprErr } = await supabase.rpc("approve_advance", {
+                    p_id: created.id,
+                  });
+                  if (apprErr) throw apprErr;
+                } else if (isAccounts) {
+                  setMessage(
+                    `Additional advance for ${input.advance_more.person_name} sent for Boss approval.`,
+                  );
+                }
                 await afterEntrySaved(sheetDate);
                 await loadActiveAdvanceNames();
                 await loadBrowseAdvances(
@@ -1678,20 +1760,38 @@ export function CashBookApp({
                 canCreate={(isAccounts || isBoss) && (dayOpen || (isBoss && !rangeActive))}
                 isBoss={isBoss}
                 busy={busy}
+                requireApproval={isAccounts}
+                pendingRepayRequests={pendingRepayRequests.filter(
+                  (r) => (r.kind || "salary") === kind,
+                )}
                 onAdd={async (input) => {
                   const sheetDate = await placeOnSheet(
                     isAccounts ? today : input.entry_date || bookDate,
                   );
-                  const { error } = await supabase.from("advances").insert({
-                    book_date: sheetDate,
-                    entry_date: sheetDate,
-                    kind,
-                    person_name: input.person_name,
-                    amount: input.amount,
-                    created_by: currentProfile.id,
-                    status: "pending",
-                  });
+                  const { data: created, error } = await supabase
+                    .from("advances")
+                    .insert({
+                      book_date: sheetDate,
+                      entry_date: sheetDate,
+                      kind,
+                      person_name: input.person_name,
+                      amount: input.amount,
+                      created_by: currentProfile.id,
+                      status: "pending",
+                    })
+                    .select("id")
+                    .single();
                   if (error) throw error;
+                  if (isBoss && created?.id) {
+                    const { error: apprErr } = await supabase.rpc("approve_advance", {
+                      p_id: created.id,
+                    });
+                    if (apprErr) throw apprErr;
+                  } else if (isAccounts) {
+                    setMessage(
+                      `Advance for ${input.person_name} sent for Boss approval.`,
+                    );
+                  }
                   await afterEntrySaved(sheetDate);
                   await loadActiveAdvanceNames();
                   await loadBrowseAdvances(
@@ -1708,6 +1808,25 @@ export function CashBookApp({
                     rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom,
                     rangeTo,
                   );
+                }}
+                onApproveRepayRequest={async (id) => {
+                  const { error } = await supabase.rpc("approve_advance_repay_request", {
+                    p_id: id,
+                  });
+                  if (error) throw error;
+                  await refresh(bookDate);
+                  await loadActiveAdvanceNames();
+                  await loadBrowseAdvances(
+                    rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom,
+                    rangeTo,
+                  );
+                }}
+                onRejectRepayRequest={async (id) => {
+                  const { error } = await supabase.rpc("reject_advance_repay_request", {
+                    p_id: id,
+                  });
+                  if (error) throw error;
+                  await loadPendingRepayRequests();
                 }}
                 onRepay={(row, related = [row]) => {
                   const approved = related
@@ -1744,13 +1863,28 @@ export function CashBookApp({
                   });
                   setTab("statement");
                 }}
+                onOpenCashBook={({ date, search, filter }) => {
+                  setCashBookJumpRequest({ date, search, filter: filter ?? "all" });
+                  setTab("statement");
+                  void applyDateRange(date, date);
+                }}
                 onFetchRepayments={async (row, related = [row]) => {
                   const kindLabel =
                     (row.kind ?? "salary") === "commission"
                       ? "Advance commission"
                       : "Advance salary";
                   const description = `${kindLabel} — ${row.person_name}`;
-                  const lines: { date: string; amount: number; via: string }[] = related
+                  const person = row.person_name;
+                  const lines: {
+                    date: string;
+                    amount: number;
+                    via: string;
+                    cashBook?: {
+                      date: string;
+                      search: string;
+                      filter?: "all" | "receipts" | "vouchers" | "advances";
+                    };
+                  }[] = related
                     .slice()
                     .sort((a, b) =>
                       `${a.entry_date}T${a.created_at}`.localeCompare(
@@ -1761,10 +1895,15 @@ export function CashBookApp({
                       date: r.entry_date,
                       amount: Number(r.amount),
                       via: "Advance",
+                      cashBook: {
+                        date: r.book_date || r.entry_date,
+                        search: person,
+                        filter: "advances",
+                      },
                     }));
                   const { data, error } = await supabase
                     .from("receipts")
-                    .select("entry_date, amount, description")
+                    .select("entry_date, amount, description, book_date")
                     .eq("description", description)
                     .order("entry_date", { ascending: true });
                   if (error) throw error;
@@ -1773,6 +1912,11 @@ export function CashBookApp({
                       date: r.entry_date,
                       amount: Number(r.amount),
                       via: "Receipt",
+                      cashBook: {
+                        date: r.book_date || r.entry_date,
+                        search: person,
+                        filter: "receipts",
+                      },
                     });
                   }
                   const receiptTotal = (data ?? []).reduce(

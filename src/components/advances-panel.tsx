@@ -3,12 +3,18 @@
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatDisplayDate, formatMoney } from "@/lib/dates";
-import type { Advance, AdvanceStatus } from "@/lib/types";
+import type { Advance, AdvanceRepayRequest, AdvanceStatus } from "@/lib/types";
 
 export type AdvanceRepaymentLine = {
   date: string;
   amount: number;
   via: string;
+  /** When set, Via is clickable and opens Cash Book on this day. */
+  cashBook?: {
+    date: string;
+    search: string;
+    filter?: "all" | "receipts" | "vouchers" | "advances";
+  };
 };
 
 type Props = {
@@ -21,9 +27,14 @@ type Props = {
   bookDate: string;
   canCreate: boolean;
   isBoss: boolean;
+  /** Accounts actions need Boss approval — confirm before submit. */
+  requireApproval?: boolean;
   busy?: boolean;
+  pendingRepayRequests?: AdvanceRepayRequest[];
   onAdd: (input: { person_name: string; amount: number; entry_date: string }) => Promise<void>;
   onApprove: (id: string) => Promise<void>;
+  onApproveRepayRequest?: (id: string) => Promise<void>;
+  onRejectRepayRequest?: (id: string) => Promise<void>;
   /** Opens Cash Book Add receipt with this advance person preselected. */
   onRepay: (row: Advance, related?: Advance[]) => void;
   /** Opens Cash Book voucher (money out) to add more advance for this person. */
@@ -31,6 +42,12 @@ type Props = {
   onUndoRepay: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onFetchRepayments: (row: Advance, related: Advance[]) => Promise<AdvanceRepaymentLine[]>;
+  /** Jump to Cash Book for a history line (date + search). */
+  onOpenCashBook?: (opts: {
+    date: string;
+    search: string;
+    filter?: "all" | "receipts" | "vouchers" | "advances";
+  }) => void;
 };
 
 type PersonGroup = {
@@ -118,14 +135,19 @@ export function AdvancesPanel({
   bookDate,
   canCreate,
   isBoss,
+  requireApproval = false,
   busy = false,
+  pendingRepayRequests = [],
   onAdd,
   onApprove,
+  onApproveRepayRequest,
+  onRejectRepayRequest,
   onRepay,
   onAddMore,
   onUndoRepay,
   onDelete,
   onFetchRepayments,
+  onOpenCashBook,
 }: Props) {
   const nameListId = `${title.replace(/\s+/g, "-").toLowerCase()}-names`;
   const [personName, setPersonName] = useState("");
@@ -172,6 +194,14 @@ export function AdvancesPanel({
     const n = Number(amount);
     if (!Number.isFinite(n) || n <= 0) {
       setError("Enter a valid advance amount");
+      return;
+    }
+    if (
+      requireApproval &&
+      !confirm(
+        `Submit advance for ${name} (${formatMoney(n)}) for Boss approval? It will not leave cash until approved.`,
+      )
+    ) {
       return;
     }
     setSaving(true);
@@ -304,6 +334,97 @@ export function AdvancesPanel({
         </p>
       ) : null}
 
+      {pendingRepayRequests.length > 0 ? (
+        <div
+          className="app-card mb-4 overflow-hidden p-0"
+          style={{ borderColor: "var(--warn)" }}
+        >
+          <div
+            className="px-3 py-2 text-xs font-semibold uppercase tracking-wide"
+            style={{ background: "var(--warn-soft)", color: "var(--warn)" }}
+          >
+            Repay awaiting Boss approval
+          </div>
+          <ul className="divide-y" style={{ borderColor: "var(--line)" }}>
+            {pendingRepayRequests.map((req) => (
+              <li
+                key={req.id}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm"
+              >
+                <div>
+                  <span className="font-semibold" style={{ color: "var(--ink)" }}>
+                    {req.person_name}
+                  </span>
+                  <span className="mx-2" style={{ color: "var(--ink-muted)" }}>
+                    ·
+                  </span>
+                  <span className="tabular-nums font-semibold">{formatMoney(req.amount)}</span>
+                  <span className="ml-2 text-xs" style={{ color: "var(--ink-muted)" }}>
+                    {formatDisplayDate(req.entry_date)}
+                  </span>
+                </div>
+                {isBoss && onApproveRepayRequest ? (
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      disabled={saving || busy}
+                      className="rounded-md px-2 py-1 text-xs font-semibold text-white disabled:opacity-60"
+                      style={{ background: "var(--accent)" }}
+                      onClick={async () => {
+                        if (
+                          !confirm(
+                            `Approve repay of ${formatMoney(req.amount)} for ${req.person_name}?`,
+                          )
+                        ) {
+                          return;
+                        }
+                        setSaving(true);
+                        setError(null);
+                        try {
+                          await onApproveRepayRequest(req.id);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Approve repay failed");
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                    >
+                      Approve repay
+                    </button>
+                    {onRejectRepayRequest ? (
+                      <button
+                        type="button"
+                        disabled={saving || busy}
+                        className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
+                        style={{ borderColor: "var(--line)", color: "var(--danger)" }}
+                        onClick={async () => {
+                          if (!confirm(`Reject repay request for ${req.person_name}?`)) return;
+                          setSaving(true);
+                          setError(null);
+                          try {
+                            await onRejectRepayRequest(req.id);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "Reject failed");
+                          } finally {
+                            setSaving(false);
+                          }
+                        }}
+                      >
+                        Reject
+                      </button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <span className="text-xs font-semibold" style={{ color: "var(--warn)" }}>
+                    Pending
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       <div className="app-card overflow-x-auto">
         <table className="app-table min-w-full text-left text-sm">
           <thead style={{ background: "var(--bg-deep)", color: "var(--ink-muted)" }}>
@@ -423,7 +544,7 @@ export function AdvancesPanel({
                           Repay
                         </button>
                       ) : null}
-                      {group.status === "repaid" && group.repaidRows.length > 0 ? (
+                      {isBoss && group.status === "repaid" && group.repaidRows.length > 0 ? (
                         <button
                           type="button"
                           disabled={saving || busy}
@@ -608,7 +729,26 @@ export function AdvancesPanel({
                             <td className="px-3 py-2.5 whitespace-nowrap">
                               {formatDisplayDate(line.date)}
                             </td>
-                            <td className="px-3 py-2.5">{line.via}</td>
+                            <td className="px-3 py-2.5">
+                              {line.cashBook && onOpenCashBook ? (
+                                <button
+                                  type="button"
+                                  className="font-medium underline-offset-2 hover:underline"
+                                  style={{ color: "var(--accent)" }}
+                                  title={`Open Cash Book on ${formatDisplayDate(line.cashBook.date)}`}
+                                  onClick={() => {
+                                    const jump = line.cashBook;
+                                    if (!jump) return;
+                                    closeRepaymentHistory();
+                                    onOpenCashBook(jump);
+                                  }}
+                                >
+                                  {line.via}
+                                </button>
+                              ) : (
+                                line.via
+                              )}
+                            </td>
                             <td className="px-3 py-2.5 text-right tabular-nums font-semibold">
                               {formatMoney(line.amount)}
                             </td>

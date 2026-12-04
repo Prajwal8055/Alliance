@@ -74,6 +74,23 @@ export type Advance = {
   updated_at: string;
 };
 
+export type AdvanceRepayRequest = {
+  id: string;
+  person_name: string;
+  kind: AdvanceKind;
+  amount: number;
+  entry_date: string;
+  description: string;
+  remarks: string;
+  advance_ids: string[];
+  status: "pending" | "approved" | "rejected";
+  created_by: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type AuditLog = {
   id: string;
   book_date: string;

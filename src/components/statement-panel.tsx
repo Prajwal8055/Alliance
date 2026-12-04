@@ -47,6 +47,8 @@ type Props = {
     entry_date: string;
     advance_id?: string;
     advance_ids?: string[];
+    /** Accounts repay: create pending request instead of applying now. */
+    request_approval?: boolean;
   }) => Promise<void>;
   onAddVoucher: (input: {
     description: string;
@@ -55,6 +57,7 @@ type Props = {
     entry_date: string;
     /** When set, records additional advance (money out) for this person instead of a plain voucher. */
     advance_more?: { person_name: string; kind: string };
+    request_approval?: boolean;
   }) => Promise<void>;
   onUpdateReceipt: (
     id: string,
@@ -82,6 +85,15 @@ type Props = {
     kind: string;
   } | null;
   onAddMoreAdvanceRequestHandled?: () => void;
+  /** Jump from Advances history: set search + filter on the statement. */
+  jumpToRequest?: {
+    date: string;
+    search: string;
+    filter: "all" | "receipts" | "vouchers" | "advances";
+  } | null;
+  onJumpToRequestHandled?: () => void;
+  /** Accounts: confirm before advance repay / add more (Boss approval). */
+  requireAdvanceApproval?: boolean;
 };
 
 type Line =
@@ -193,6 +205,9 @@ export function StatementPanel({
   onRepayAdvanceRequestHandled,
   addMoreAdvanceRequest = null,
   onAddMoreAdvanceRequestHandled,
+  jumpToRequest = null,
+  onJumpToRequestHandled,
+  requireAdvanceApproval = false,
 }: Props) {
   const [entryFormOpen, setEntryFormOpen] = useState(false);
   const [openingEditOpen, setOpeningEditOpen] = useState(false);
@@ -295,6 +310,15 @@ export function StatementPanel({
     setEntryFormOpen(true);
     onAddMoreAdvanceRequestHandled?.();
   }, [addMoreAdvanceRequest, bookDate, onAddMoreAdvanceRequestHandled]);
+
+  useEffect(() => {
+    if (!jumpToRequest) return;
+    setTableSearch(jumpToRequest.search);
+    setTxFilter(jumpToRequest.filter);
+    setEntryFormOpen(false);
+    setOpeningEditOpen(false);
+    onJumpToRequestHandled?.();
+  }, [jumpToRequest, onJumpToRequestHandled]);
 
   useEffect(() => {
     return () => {
@@ -668,6 +692,28 @@ export function StatementPanel({
       );
       return;
     }
+    if (
+      requireAdvanceApproval &&
+      !editing &&
+      addKind === "receipt" &&
+      repayAdvanceId &&
+      !confirm(
+        `Submit repay of ${formatMoney(amt)} for ${repayPersonName ?? "this person"} for Boss approval? Cash will not change until approved.`,
+      )
+    ) {
+      return;
+    }
+    if (
+      requireAdvanceApproval &&
+      !editing &&
+      addKind === "voucher" &&
+      addMorePerson &&
+      !confirm(
+        `Submit additional advance of ${formatMoney(amt)} for ${addMorePerson} for Boss approval? It will not leave cash until approved.`,
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     setError(null);
     const payload = {
@@ -678,6 +724,11 @@ export function StatementPanel({
       advance_id: addKind === "receipt" ? repayAdvanceId || undefined : undefined,
       advance_ids:
         addKind === "receipt" && repayAdvanceIds.length > 0 ? repayAdvanceIds : undefined,
+      request_approval:
+        requireAdvanceApproval &&
+        !editing &&
+        ((addKind === "receipt" && Boolean(repayAdvanceId)) ||
+          (addKind === "voucher" && Boolean(addMorePerson))),
       advance_more:
         addKind === "voucher" && addMorePerson
           ? { person_name: addMorePerson, kind: addMoreKind || "salary" }
