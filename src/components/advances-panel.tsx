@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatDisplayDate, formatMoney } from "@/lib/dates";
+import { IconArrowInward, IconArrowOutward } from "@/components/uk-square-icons";
 import type { Advance, AdvanceRepayRequest, AdvanceStatus } from "@/lib/types";
 
 export type AdvanceRepaymentLine = {
@@ -81,6 +82,12 @@ function statusColor(status: AdvanceStatus) {
   return "var(--ink-muted)";
 }
 
+function isMoneyIn(via: string) {
+  const v = via.trim().toLowerCase();
+  return v === "receipt" || v === "repay";
+}
+
+/** One list row per person — multiple advances for the same name are combined. */
 function mergeByPerson(rows: Advance[]): PersonGroup[] {
   const map = new Map<string, Advance[]>();
   for (const row of rows) {
@@ -105,7 +112,11 @@ function mergeByPerson(rows: Advance[]): PersonGroup[] {
     const repaid_amount = sorted.reduce((s, r) => s + Number(r.repaid_amount ?? 0), 0);
     const due = sorted.reduce((s, r) => s + (r.status === "repaid" ? 0 : outstandingOf(r)), 0);
     const status: AdvanceStatus =
-      pendingRows.length > 0 ? "pending" : approvedWithDue.length > 0 || due > 0 ? "approved" : "repaid";
+      pendingRows.length > 0
+        ? "pending"
+        : approvedWithDue.length > 0 || due > 0
+          ? "approved"
+          : "repaid";
     const actionRow =
       approvedWithDue[0] ?? pendingRows[0] ?? repaidRows[repaidRows.length - 1] ?? sorted[0];
     groups.push({
@@ -152,6 +163,7 @@ export function AdvancesPanel({
   const nameListId = `${title.replace(/\s+/g, "-").toLowerCase()}-names`;
   const [personName, setPersonName] = useState("");
   const [amount, setAmount] = useState("");
+  const [entryDate, setEntryDate] = useState(bookDate);
   const [formOpen, setFormOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -160,7 +172,10 @@ export function AdvancesPanel({
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
-  const groups = useMemo(() => mergeByPerson(rows), [rows]);
+  const groups = useMemo(
+    () => mergeByPerson(rows).filter((g) => g.due > 0),
+    [rows],
+  );
 
   const blockedKeys = useMemo(
     () => new Set(blockedNames.map((n) => n.trim().toLowerCase()).filter(Boolean)),
@@ -196,6 +211,11 @@ export function AdvancesPanel({
       setError("Enter a valid advance amount");
       return;
     }
+    const dateValue = entryDate.trim() || bookDate;
+    if (!dateValue) {
+      setError("Date is required");
+      return;
+    }
     if (
       requireApproval &&
       !confirm(
@@ -207,9 +227,10 @@ export function AdvancesPanel({
     setSaving(true);
     setError(null);
     try {
-      await onAdd({ person_name: name, amount: n, entry_date: bookDate });
+      await onAdd({ person_name: name, amount: n, entry_date: dateValue });
       setPersonName("");
       setAmount("");
+      setEntryDate(bookDate);
       setFormOpen(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to save";
@@ -260,6 +281,7 @@ export function AdvancesPanel({
             type="button"
             aria-label={`Add ${title}`}
             onClick={() => {
+              setEntryDate(bookDate);
               setFormOpen(true);
               setError(null);
             }}
@@ -273,7 +295,7 @@ export function AdvancesPanel({
       {formOpen && canCreate ? (
         <form
           onSubmit={submit}
-          className="app-card mb-5 grid gap-3 p-4 md:grid-cols-[1.4fr_0.8fr_auto]"
+          className="app-card mb-5 grid gap-3 p-4 md:grid-cols-[1.2fr_0.7fr_0.7fr_auto]"
         >
           <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
             Name of the person
@@ -292,6 +314,17 @@ export function AdvancesPanel({
                 <option key={name} value={name} />
               ))}
             </datalist>
+          </label>
+          <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+            Date
+            <input
+              required
+              type="date"
+              value={entryDate}
+              onChange={(e) => setEntryDate(e.target.value)}
+              className="app-input text-sm"
+              style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+            />
           </label>
           <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
             Advance amount
@@ -318,6 +351,7 @@ export function AdvancesPanel({
               type="button"
               onClick={() => {
                 setFormOpen(false);
+                setEntryDate(bookDate);
                 setError(null);
               }}
               className="app-btn"
@@ -720,7 +754,9 @@ export function AdvancesPanel({
                           </td>
                         </tr>
                       ) : (
-                        historyLines.map((line, i) => (
+                        historyLines.map((line, i) => {
+                          const moneyIn = isMoneyIn(line.via);
+                          return (
                           <tr
                             key={`${line.date}-${line.via}-${i}`}
                             className="border-t"
@@ -730,30 +766,56 @@ export function AdvancesPanel({
                               {formatDisplayDate(line.date)}
                             </td>
                             <td className="px-3 py-2.5">
-                              {line.cashBook && onOpenCashBook ? (
-                                <button
-                                  type="button"
-                                  className="font-medium underline-offset-2 hover:underline"
-                                  style={{ color: "var(--accent)" }}
-                                  title={`Open Cash Book on ${formatDisplayDate(line.cashBook.date)}`}
-                                  onClick={() => {
-                                    const jump = line.cashBook;
-                                    if (!jump) return;
-                                    closeRepaymentHistory();
-                                    onOpenCashBook(jump);
-                                  }}
+                              <span className="inline-flex items-center gap-2">
+                                <span
+                                  className="inline-flex shrink-0"
+                                  title={moneyIn ? "Money in" : "Money out"}
                                 >
-                                  {line.via}
-                                </button>
-                              ) : (
-                                line.via
-                              )}
+                                  {moneyIn ? (
+                                    <IconArrowInward size={18} />
+                                  ) : (
+                                    <IconArrowOutward size={18} />
+                                  )}
+                                </span>
+                                {line.cashBook && onOpenCashBook ? (
+                                  <button
+                                    type="button"
+                                    className="font-medium underline-offset-2 hover:underline"
+                                    style={{
+                                      color: moneyIn ? "var(--income)" : "var(--danger)",
+                                    }}
+                                    title={`Open Cash Book on ${formatDisplayDate(line.cashBook.date)}`}
+                                    onClick={() => {
+                                      const jump = line.cashBook;
+                                      if (!jump) return;
+                                      closeRepaymentHistory();
+                                      onOpenCashBook(jump);
+                                    }}
+                                  >
+                                    {line.via}
+                                  </button>
+                                ) : (
+                                  <span
+                                    style={{
+                                      color: moneyIn ? "var(--income)" : "var(--danger)",
+                                    }}
+                                  >
+                                    {line.via}
+                                  </span>
+                                )}
+                              </span>
                             </td>
-                            <td className="px-3 py-2.5 text-right tabular-nums font-semibold">
+                            <td
+                              className="px-3 py-2.5 text-right tabular-nums font-semibold"
+                              style={{
+                                color: moneyIn ? "var(--income)" : "var(--danger)",
+                              }}
+                            >
                               {formatMoney(line.amount)}
                             </td>
                           </tr>
-                        ))
+                          );
+                        })
                       )}
                     </tbody>
                   </table>

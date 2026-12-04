@@ -288,11 +288,10 @@ export function StatementPanel({
 
   useEffect(() => {
     if (!addMoreAdvanceRequest) return;
-    // Same wording style as cash-book vouchers ("Yathish Incentive advance");
-    // incentive advance and salary advance are the same kind.
+    // Keep book particulars style: "Yathish Incentive advance" (same as salary advance).
     const kind =
       (addMoreAdvanceRequest.kind ?? "salary") === "commission" ? "commission" : "salary";
-    const kindLabel = kind === "commission" ? "Commission advance" : "Salary advance";
+    const kindLabel = kind === "commission" ? "Commission advance" : "Incentive advance";
     setEditing(null);
     setOpeningEditOpen(false);
     setRepayAdvanceId(null);
@@ -703,17 +702,6 @@ export function StatementPanel({
     ) {
       return;
     }
-    if (
-      requireAdvanceApproval &&
-      !editing &&
-      addKind === "voucher" &&
-      addMorePerson &&
-      !confirm(
-        `Submit additional advance of ${formatMoney(amt)} for ${addMorePerson} for Boss approval? It will not leave cash until approved.`,
-      )
-    ) {
-      return;
-    }
     setBusy(true);
     setError(null);
     const payload = {
@@ -725,10 +713,7 @@ export function StatementPanel({
       advance_ids:
         addKind === "receipt" && repayAdvanceIds.length > 0 ? repayAdvanceIds : undefined,
       request_approval:
-        requireAdvanceApproval &&
-        !editing &&
-        ((addKind === "receipt" && Boolean(repayAdvanceId)) ||
-          (addKind === "voucher" && Boolean(addMorePerson))),
+        requireAdvanceApproval && !editing && addKind === "receipt" && Boolean(repayAdvanceId),
       advance_more:
         addKind === "voucher" && addMorePerson
           ? { person_name: addMorePerson, kind: addMoreKind || "salary" }
@@ -786,7 +771,7 @@ export function StatementPanel({
             ? `${line.entry.person_name} ${
                 (line.entry.kind ?? "salary") === "commission"
                   ? "Commission advance"
-                  : "Salary advance"
+                  : "Incentive advance"
               }`
             : line.kind === "advance_repay"
               ? `Advance repaid — ${line.entry.person_name}`
@@ -1258,7 +1243,7 @@ export function StatementPanel({
                       ? `${line.entry.person_name} ${
                           (line.entry.kind ?? "salary") === "commission"
                             ? "Commission advance"
-                            : "Salary advance"
+                            : "Incentive advance"
                         }${
                           line.entry.status === "pending"
                             ? " (pending)"

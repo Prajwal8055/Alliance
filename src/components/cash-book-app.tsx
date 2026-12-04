@@ -1312,47 +1312,19 @@ export function CashBookApp({
               const sheetDate = await placeOnSheet(
                 isAccounts ? today : input.entry_date || bookDate,
               );
-              // Additional advance via voucher UI — store as advance only (no voucher row).
-              if (input.advance_more) {
-                const { data: created, error } = await supabase
-                  .from("advances")
-                  .insert({
-                    book_date: sheetDate,
-                    entry_date: sheetDate,
-                    kind:
-                      input.advance_more.kind === "commission" ? "commission" : "salary",
-                    person_name: input.advance_more.person_name,
-                    amount: input.amount,
-                    created_by: currentProfile.id,
-                    status: "pending",
-                  })
-                  .select("id")
-                  .single();
-                if (error) throw error;
-                if (isBoss && created?.id) {
-                  const { error: apprErr } = await supabase.rpc("approve_advance", {
-                    p_id: created.id,
-                  });
-                  if (apprErr) throw apprErr;
-                } else if (isAccounts) {
-                  setMessage(
-                    `Additional advance for ${input.advance_more.person_name} sent for Boss approval.`,
-                  );
-                }
-                await afterEntrySaved(sheetDate);
-                await loadActiveAdvanceNames();
-                await loadBrowseAdvances(
-                  rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom,
-                  rangeTo,
-                );
-                return;
-              }
+              // Add more = money-out voucher with the same particulars style.
+              // Do not auto-register as an advance — only convert selected voucher entries when asked.
               await createVoucherWithOptionalPhoto({
                 sheetDate,
                 description: input.description,
                 remarks: input.remarks,
                 amount: input.amount,
               });
+              if (input.advance_more && isAccounts) {
+                setMessage(
+                  `Voucher saved for ${input.advance_more.person_name}. It is not an advance until Boss converts that entry.`,
+                );
+              }
               await afterEntrySaved(sheetDate);
             }}
             onUpdateReceipt={async (id, input) => {
@@ -1901,6 +1873,25 @@ export function CashBookApp({
                         filter: "advances",
                       },
                     }));
+                  // Related money-out vouchers (Add more) — same particulars, not auto-advances.
+                  const { data: voucherRows, error: voucherErr } = await supabase
+                    .from("vouchers")
+                    .select("entry_date, book_date, amount, description")
+                    .ilike("description", `%${person}%advance%`)
+                    .order("entry_date", { ascending: true });
+                  if (voucherErr) throw voucherErr;
+                  for (const r of voucherRows ?? []) {
+                    lines.push({
+                      date: r.entry_date,
+                      amount: Number(r.amount),
+                      via: "Voucher",
+                      cashBook: {
+                        date: r.book_date || r.entry_date,
+                        search: person,
+                        filter: "vouchers",
+                      },
+                    });
+                  }
                   const { data, error } = await supabase
                     .from("receipts")
                     .select("entry_date, amount, description, book_date")
@@ -2018,66 +2009,6 @@ export function CashBookApp({
             </div>
           ))}
         </>
-      ) : null}
-
-      {(tab === "receipts" || tab === "vouchers" || tab === "advances") ? (
-        <div
-          className="app-card mt-6 grid gap-3 p-4 sm:grid-cols-4"
-          style={{ fontFamily: "var(--font-body)" }}
-        >
-          <div>
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
-              Total receipts
-            </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
-              {formatMoney(
-                rangeActive
-                  ? receiptTotal
-                  : Number(day.opening_balance ?? 0) + receiptTotal,
-              )}
-            </p>
-            {rangeActive ? (
-              <p className="mt-0.5 text-xs" style={{ color: "var(--ink-muted)" }}>
-                Entries in range
-              </p>
-            ) : null}
-          </div>
-          <div>
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
-              Total vouchers
-            </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)" }}>
-              {formatMoney(voucherTotal)}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
-              Total advance
-            </p>
-            <p className="mt-1 text-2xl font-semibold" style={{ fontFamily: "var(--font-display)", color: "var(--danger)" }}>
-              {formatMoney(advanceOutTotal)}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs uppercase tracking-wide" style={{ color: "var(--ink-muted)" }}>
-              {rangeActive ? "Net" : "Closing balance"}
-            </p>
-            <p
-              className="mt-1 text-2xl font-semibold"
-              style={{
-                fontFamily: "var(--font-display)",
-                color: closingBalance < 5000 ? "var(--danger)" : undefined,
-              }}
-            >
-              {formatMoney(closingBalance)}
-            </p>
-            {!rangeActive ? (
-              <p className="mt-0.5 text-xs" style={{ color: "var(--ink-muted)" }}>
-                Next day’s opening
-              </p>
-            ) : null}
-          </div>
-        </div>
       ) : null}
 
       {showApproval ? (
