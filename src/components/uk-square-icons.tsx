@@ -256,3 +256,62 @@ export function IconLock(p: IconProps) {
 export function IconCheck(p: IconProps) {
   return base(p, <path d="M20 6 9 17l-5-5" />);
 }
+
+/**
+ * Banking-style credit icon: soft green circle, arrow at 240° (down-left).
+ * 0° = up; base shaft points up, then rotated to 240°.
+ */
+export function IconArrowInward(p: IconProps) {
+  const size = p.size ?? 20;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={p.className}
+      aria-hidden
+    >
+      <circle cx="12" cy="12" r="11" fill="var(--accent-soft)" />
+      <g
+        stroke="var(--accent)"
+        strokeWidth="1.85"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        transform="rotate(240 12 12)"
+      >
+        <path d="M12 17.5V7" />
+        <path d="m8.25 10.75 3.75-3.75 3.75 3.75" />
+      </g>
+    </svg>
+  );
+}
+
+/**
+ * Banking-style debit icon: soft red circle, arrow at 60° (up-right) — opposite of inward.
+ */
+export function IconArrowOutward(p: IconProps) {
+  const size = p.size ?? 20;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={p.className}
+      aria-hidden
+    >
+      <circle cx="12" cy="12" r="11" fill="var(--danger-soft)" />
+      <g
+        stroke="var(--danger)"
+        strokeWidth="1.85"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        transform="rotate(60 12 12)"
+      >
+        <path d="M12 17.5V7" />
+        <path d="m8.25 10.75 3.75-3.75 3.75 3.75" />
+      </g>
+    </svg>
+  );
+}

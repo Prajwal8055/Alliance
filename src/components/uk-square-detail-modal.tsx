@@ -8,6 +8,7 @@ import type {
   UkSquareCommissionStatus,
 } from "@/lib/uk-square-data";
 import { formatDisplayDate, todayBookDate } from "@/lib/dates";
+import { IconArrowInward, IconArrowOutward } from "@/components/uk-square-icons";
 import {
   AGREEMENT_LIFE_DAYS,
   UK_SQUARE_PAYMENT_CATEGORIES,
@@ -24,6 +25,20 @@ import {
   type UkSquarePaymentCategory,
   type UkSquarePaymentEntry,
 } from "@/lib/uk-square-payments";
+
+/** Cash-in heads: green + inward arrow. */
+const INWARD_PAYMENT_KEYS = new Set<UkSquarePaymentCategory>([
+  "as_booking",
+  "total_cash",
+  "bsp",
+]);
+
+/** Cash-out heads: red, no arrow. */
+const OUTWARD_PAYMENT_KEYS = new Set<UkSquarePaymentCategory>([
+  "d_kantha",
+  "d_kantha_cash",
+  "reg_cash",
+]);
 
 type Props = {
   booking: UkSquareBooking & { dbId?: string };
@@ -925,13 +940,14 @@ export function UkSquareDetailModal({
         <div className="w-full max-w-[17.5rem] shrink-0">
           {(() => {
             const daysUntilReg = agreementCountdown?.daysLeft ?? null;
+            // Open the date picker whenever the user may mark Agreement done.
+            // The ₹5L Kantha rule is enforced on save, not on opening the date UI.
             const canUpdateAgreement =
               Boolean(
                 onApproveAgreement &&
                   (canAdd || isBoss) &&
                   !agreementApproved &&
-                  !agreementCancelled &&
-                  agreementAmountsReady,
+                  !agreementCancelled,
               );
             const canUpdateKatha =
               Boolean(isBoss && onSetKathaReceived && agreementApproved && !kathaReceived);
@@ -1099,7 +1115,11 @@ export function UkSquareDetailModal({
                           setAgreeDateOpen((o) => !o);
                         }}
                         className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition hover:bg-[var(--accent-soft)] disabled:opacity-60"
-                        title="Click to update agreement"
+                        title={
+                          agreementAmountsReady
+                            ? "Click to enter agreement date"
+                            : "Enter agreement date — save needs ₹5L Kantha (W+Cash)"
+                        }
                       >
                         <span
                           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold"
@@ -1116,11 +1136,7 @@ export function UkSquareDetailModal({
                             className="mt-0.5 block text-sm font-semibold leading-tight"
                             style={{ color: agreeTone.color }}
                           >
-                            {!agreementApproved && !agreementCancelled
-                              ? agreementAmountsReady
-                                ? "Not done"
-                                : "Needs ₹5L Kantha (W+Cash)"
-                              : agreeLabel}
+                            {agreeLabel}
                             {agreementApproved && agreementDate ? (
                               <span className="mt-0.5 block text-[11px] font-medium tabular-nums" style={{ color: "var(--ink-muted)" }}>
                                 {formatDisplayDate(agreementDate)}
@@ -1139,9 +1155,7 @@ export function UkSquareDetailModal({
                         title={
                           agreementApproved
                             ? "Agreement done — click for Katha"
-                            : agreementAmountsReady
-                              ? "Agreement"
-                              : "Needs Mr. D Kantha (W) + D KANTHA Cash = ₹5,00,000"
+                            : "Agreement"
                         }
                       >
                         <span
@@ -1191,11 +1205,20 @@ export function UkSquareDetailModal({
                             }}
                           />
                         </label>
+                        {!agreementAmountsReady ? (
+                          <p
+                            className="text-[11px] font-medium"
+                            style={{ color: "var(--warn)" }}
+                          >
+                            Needs Mr. D Kantha (W) + D KANTHA Cash = ₹5,00,000 before save.
+                          </p>
+                        ) : null}
                         <button
                           type="button"
                           disabled={
                             busy ||
                             !onApproveAgreement ||
+                            !agreementAmountsReady ||
                             !/^\d{4}-\d{2}-\d{2}$/.test(agreeOn.trim())
                           }
                           onClick={() => void confirmAndApproveAgreement()}
@@ -1544,6 +1567,8 @@ export function UkSquareDetailModal({
                 const count = sums.counts[line.key];
                 const pending = sums.pendingCounts[line.key];
                 const derived = Boolean(line.derived);
+                const inward = INWARD_PAYMENT_KEYS.has(line.key);
+                const outward = OUTWARD_PAYMENT_KEYS.has(line.key);
                 const headEntries = entries.filter((e) => e.category === line.key);
                 const change = derived
                   ? null
@@ -1552,6 +1577,20 @@ export function UkSquareDetailModal({
                       seedAmount(seedSnapshot, line.key) ??
                         seedAmount(booking, line.key),
                     );
+                const labelColor = change
+                  ? "var(--warn)"
+                  : inward
+                    ? "var(--accent)"
+                    : outward
+                      ? "var(--danger)"
+                      : "var(--ink)";
+                const amountColor = change
+                  ? "var(--warn)"
+                  : inward
+                    ? "var(--accent)"
+                    : outward
+                      ? "var(--danger)"
+                      : "var(--ink-muted)";
                 return (
                   <tr
                     key={line.key}
@@ -1579,44 +1618,51 @@ export function UkSquareDetailModal({
                     }
                   >
                     <td className="px-4 py-3.5">
-                      <p className="font-medium">{line.label}</p>
-                      <p className="text-xs" style={{ color: "var(--ink-muted)" }}>
-                        {line.note}
-                        {derived
-                          ? " · calculated"
-                          : count > 0
-                            ? ` · ${count} dated entr${count === 1 ? "y" : "ies"}`
-                            : canAdd
-                              ? " · click to add dated entries"
-                              : " · no dated entries yet"}
-                        {!derived && pending > 0 ? ` · ${pending} pending` : ""}
-                      </p>
-                      {change ? (
-                        <p
-                          className="mt-1 text-xs font-semibold tabular-nums"
-                          style={{ color: "var(--warn)" }}
-                        >
-                          <span className="line-through opacity-80">
-                            {formatInr(change.before)}
+                      <div className="flex items-start gap-2.5">
+                        {inward ? (
+                          <span className="mt-0.5 inline-flex shrink-0" aria-hidden>
+                            <IconArrowInward size={24} />
                           </span>
-                          <span className="mx-1.5">→</span>
-                          <span style={{ color: "var(--accent)" }}>
-                            {formatInr(change.after)}
+                        ) : outward ? (
+                          <span className="mt-0.5 inline-flex shrink-0" aria-hidden>
+                            <IconArrowOutward size={24} />
                           </span>
-                          {isBoss ? " · needs approval" : " · awaiting Boss"}
-                        </p>
-                      ) : null}
+                        ) : null}
+                        <div className="min-w-0">
+                          <p className="font-medium" style={{ color: labelColor }}>
+                            {line.label}
+                          </p>
+                          <p className="text-xs" style={{ color: "var(--ink-muted)" }}>
+                            {line.note}
+                            {derived
+                              ? " · calculated"
+                              : count > 0
+                                ? ` · ${count} dated entr${count === 1 ? "y" : "ies"}`
+                                : canAdd
+                                  ? " · click to add dated entries"
+                                  : " · no dated entries yet"}
+                            {!derived && pending > 0 ? ` · ${pending} pending` : ""}
+                          </p>
+                          {change ? (
+                            <p
+                              className="mt-1 text-xs font-semibold tabular-nums"
+                              style={{ color: "var(--warn)" }}
+                            >
+                              <span className="line-through opacity-80">
+                                {formatInr(change.before)}
+                              </span>
+                              <span className="mx-1.5">→</span>
+                              <span style={{ color: "var(--accent)" }}>
+                                {formatInr(change.after)}
+                              </span>
+                              {isBoss ? " · needs approval" : " · awaiting Boss"}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
                     </td>
                     <td className="px-4 py-3.5 text-right text-base font-semibold tabular-nums whitespace-nowrap">
-                      <span
-                        style={{
-                          color: change
-                            ? "var(--warn)"
-                            : derived
-                              ? "var(--ink-muted)"
-                              : "var(--accent)",
-                        }}
-                      >
+                      <span style={{ color: amountColor }}>
                         {formatInr(change ? change.after : amount)}
                       </span>
                     </td>

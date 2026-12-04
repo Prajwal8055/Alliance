@@ -1559,7 +1559,7 @@ export function UkSquarePanel({
   ) : null;
 
   return (
-    <div className="uk-square-app flex min-h-screen flex-1">
+    <div className="uk-square-app flex min-h-0 flex-1">
       <aside
         className={`relative z-20 hidden shrink-0 flex-col overflow-visible border-r py-5 transition-[width] duration-200 ease-out md:flex ${
           sidebarCollapsed ? "w-[4.25rem] px-2" : "w-[15.5rem] px-3"
@@ -1602,7 +1602,7 @@ export function UkSquarePanel({
             </div>
           ) : null}
         </div>
-        <nav className="flex flex-1 flex-col gap-1" aria-label={MAY_DAY_INDIA_BRAND}>
+        <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto" aria-label={MAY_DAY_INDIA_BRAND}>
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -1663,7 +1663,7 @@ export function UkSquarePanel({
         </nav>
       </aside>
 
-      <div className="relative z-0 flex min-w-0 flex-1 flex-col gap-5 px-4 py-5 sm:px-6">
+      <div className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-5 sm:px-6">
       <header className="space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -2053,7 +2053,11 @@ export function UkSquarePanel({
         {page === "projects" && isBoss ? <ProjectManagementPanel /> : null}
 
         {page === "dashboard" && isBoss ? (
-          <UkSquareDashboardPanel sites={cdrSites} bookings={allBookings} />
+          <UkSquareDashboardPanel
+            sites={cdrSites}
+            bookings={allBookings}
+            agreements={agreements}
+          />
         ) : null}
 
         {page === "main" ? (

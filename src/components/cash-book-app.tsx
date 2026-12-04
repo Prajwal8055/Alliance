@@ -101,6 +101,23 @@ export function CashBookApp({
     { kind: string; person_name: string }[]
   >([]);
   const [recoverableAdvances, setRecoverableAdvances] = useState<Advance[]>([]);
+  const [repayAdvanceRequest, setRepayAdvanceRequest] = useState<{
+    id: string;
+    person_name: string;
+    kind: string;
+    amount: number;
+    repaid_amount?: number | null;
+  } | null>(null);
+  const clearRepayAdvanceRequest = useCallback(() => {
+    setRepayAdvanceRequest(null);
+  }, []);
+  const [addMoreAdvanceRequest, setAddMoreAdvanceRequest] = useState<{
+    person_name: string;
+    kind: string;
+  } | null>(null);
+  const clearAddMoreAdvanceRequest = useCallback(() => {
+    setAddMoreAdvanceRequest(null);
+  }, []);
   const [logs, setLogs] = useState(initialLogs);
   const [currentProfile, setCurrentProfile] = useState(profile);
   const [tab, setTab] = useState<Tab>(() =>
@@ -997,11 +1014,17 @@ export function CashBookApp({
   );
 
   return (
-    <div className="flex w-full flex-1 flex-col">
+    <div
+      className={
+        tab === "uk-square" && canOpenUkSquare
+          ? "flex h-dvh min-h-0 w-full flex-col overflow-hidden"
+          : "flex w-full flex-1 flex-col"
+      }
+    >
       <div
         className={
           tab === "uk-square" && canOpenUkSquare
-            ? "relative flex w-full flex-1 flex-col"
+            ? "relative flex min-h-0 w-full flex-1 flex-col overflow-hidden"
             : "mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 py-6 sm:px-6"
         }
       >
@@ -1157,6 +1180,10 @@ export function CashBookApp({
               await supabase.rpc("recompute_opening_balances_from", { p_from: bookDate });
               await refresh(bookDate);
             }}
+            repayAdvanceRequest={repayAdvanceRequest}
+            onRepayAdvanceRequestHandled={clearRepayAdvanceRequest}
+            addMoreAdvanceRequest={addMoreAdvanceRequest}
+            onAddMoreAdvanceRequestHandled={clearAddMoreAdvanceRequest}
             onAddReceipt={async (input) => {
               const sheetDate = await placeOnSheet(
                 isAccounts ? today : input.entry_date || bookDate,
@@ -1170,12 +1197,45 @@ export function CashBookApp({
                 created_by: currentProfile.id,
               });
               if (error) throw error;
+              if (input.advance_id) {
+                const { error: advError } = await supabase.rpc("apply_receipt_to_advance", {
+                  p_advance_id: input.advance_id,
+                  p_amount: input.amount,
+                  p_date: sheetDate,
+                });
+                if (advError) throw advError;
+                await loadActiveAdvanceNames();
+                await loadBrowseAdvances(
+                  rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom,
+                  rangeTo,
+                );
+              }
               await afterEntrySaved(sheetDate);
             }}
             onAddVoucher={async (input) => {
               const sheetDate = await placeOnSheet(
                 isAccounts ? today : input.entry_date || bookDate,
               );
+              // Additional advance via voucher UI — store as advance only (no voucher row).
+              if (input.advance_more) {
+                const { error } = await supabase.from("advances").insert({
+                  book_date: sheetDate,
+                  entry_date: sheetDate,
+                  kind: input.advance_more.kind === "commission" ? "commission" : "salary",
+                  person_name: input.advance_more.person_name,
+                  amount: input.amount,
+                  created_by: currentProfile.id,
+                  status: "pending",
+                });
+                if (error) throw error;
+                await afterEntrySaved(sheetDate);
+                await loadActiveAdvanceNames();
+                await loadBrowseAdvances(
+                  rangeFrom < ADVANCE_SEARCH_MIN ? ADVANCE_SEARCH_MIN : rangeFrom,
+                  rangeTo,
+                );
+                return;
+              }
               await createVoucherWithOptionalPhoto({
                 sheetDate,
                 description: input.description,
@@ -1620,13 +1680,93 @@ export function CashBookApp({
                     rangeTo,
                   );
                 }}
-                onRepay={async (id) => {
-                  const { error } = await supabase.rpc("repay_advance", {
-                    p_id: id,
-                    p_date: isBoss ? bookDate : today,
+                onRepay={(row) => {
+                  setRepayAdvanceRequest({
+                    id: row.id,
+                    person_name: row.person_name,
+                    kind: row.kind ?? "salary",
+                    amount: Number(row.amount),
+                    repaid_amount: row.repaid_amount,
                   });
+                  setTab("statement");
+                }}
+                onAddMore={(row) => {
+                  setAddMoreAdvanceRequest({
+                    person_name: row.person_name,
+                    kind: row.kind ?? "salary",
+                  });
+                  setTab("statement");
+                }}
+                onFetchRepayments={async (row) => {
+                  const kindLabel =
+                    (row.kind ?? "salary") === "commission"
+                      ? "Advance commission"
+                      : "Advance salary";
+                  const description = `${kindLabel} — ${row.person_name}`;
+                  const { data, error } = await supabase
+                    .from("receipts")
+                    .select("entry_date, amount, description")
+                    .eq("description", description)
+                    .order("entry_date", { ascending: true });
                   if (error) throw error;
-                  await supabase.rpc("recompute_opening_balances_from", { p_from: bookDate });
+                  const lines = (data ?? []).map((r) => ({
+                    date: r.entry_date,
+                    amount: Number(r.amount),
+                    via: "Receipt",
+                  }));
+                  const receiptTotal = lines.reduce((s, l) => s + l.amount, 0);
+                  const repaid = Number(row.repaid_amount ?? 0);
+                  if (
+                    row.repaid_date &&
+                    repaid > receiptTotal + 0.001 &&
+                    row.repaid_via_receipt === false
+                  ) {
+                    lines.push({
+                      date: row.repaid_date,
+                      amount: repaid - receiptTotal,
+                      via: "Repay",
+                    });
+                  } else if (lines.length === 0 && row.repaid_date && repaid > 0) {
+                    lines.push({
+                      date: row.repaid_date,
+                      amount: repaid,
+                      via: row.repaid_via_receipt ? "Receipt" : "Repay",
+                    });
+                  }
+                  return lines;
+                }}
+                onUndoRepay={async (id) => {
+                  const { data: row, error: fetchErr } = await supabase
+                    .from("advances")
+                    .select("book_date, repaid_date")
+                    .eq("id", id)
+                    .single();
+                  if (fetchErr) throw fetchErr;
+                  const { error: rpcErr } = await supabase.rpc("undo_repay_advance", {
+                    p_id: id,
+                  });
+                  if (rpcErr) {
+                    // Fallback until migration 061 is applied in Supabase.
+                    const { error } = await supabase
+                      .from("advances")
+                      .update({
+                        status: "approved",
+                        repaid_amount: 0,
+                        repaid_date: null,
+                        repaid_by: null,
+                        repaid_via_receipt: false,
+                      })
+                      .eq("id", id)
+                      .eq("status", "repaid");
+                    if (error) throw error;
+                    const from =
+                      row?.book_date && row?.repaid_date
+                        ? row.book_date < row.repaid_date
+                          ? row.book_date
+                          : row.repaid_date
+                        : row?.book_date || bookDate;
+                    await supabase.rpc("recompute_opening_balances_from", { p_from: from });
+                  }
                   await refresh(bookDate);
                   await loadActiveAdvanceNames();
                   await loadBrowseAdvances(

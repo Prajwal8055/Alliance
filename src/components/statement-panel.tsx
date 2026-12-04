@@ -45,12 +45,15 @@ type Props = {
     remarks: string;
     amount: number;
     entry_date: string;
+    advance_id?: string;
   }) => Promise<void>;
   onAddVoucher: (input: {
     description: string;
     remarks: string;
     amount: number;
     entry_date: string;
+    /** When set, records additional advance (money out) for this person instead of a plain voucher. */
+    advance_more?: { person_name: string; kind: string };
   }) => Promise<void>;
   onUpdateReceipt: (
     id: string,
@@ -62,6 +65,21 @@ type Props = {
   ) => Promise<void>;
   onDeleteReceipt: (id: string) => Promise<void>;
   onDeleteVoucher: (id: string) => Promise<void>;
+  /** Open Add receipt prefilled to recover this approved advance. */
+  repayAdvanceRequest?: {
+    id: string;
+    person_name: string;
+    kind: string;
+    amount: number;
+    repaid_amount?: number | null;
+  } | null;
+  onRepayAdvanceRequestHandled?: () => void;
+  /** Open Add voucher (money out) to add more advance for this person. */
+  addMoreAdvanceRequest?: {
+    person_name: string;
+    kind: string;
+  } | null;
+  onAddMoreAdvanceRequestHandled?: () => void;
 };
 
 type Line =
@@ -169,6 +187,10 @@ export function StatementPanel({
   onUpdateVoucher,
   onDeleteReceipt,
   onDeleteVoucher,
+  repayAdvanceRequest = null,
+  onRepayAdvanceRequestHandled,
+  addMoreAdvanceRequest = null,
+  onAddMoreAdvanceRequestHandled,
 }: Props) {
   const [entryFormOpen, setEntryFormOpen] = useState(false);
   const [openingEditOpen, setOpeningEditOpen] = useState(false);
@@ -195,6 +217,11 @@ export function StatementPanel({
   const [description, setDescription] = useState("");
   const [remarks, setRemarks] = useState("");
   const [amount, setAmount] = useState("");
+  const [repayAdvanceId, setRepayAdvanceId] = useState<string | null>(null);
+  const [repayPersonName, setRepayPersonName] = useState<string | null>(null);
+  const [repayOutstanding, setRepayOutstanding] = useState<number | null>(null);
+  const [addMorePerson, setAddMorePerson] = useState<string | null>(null);
+  const [addMoreKind, setAddMoreKind] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ kind: "receipt" | "voucher"; id: string } | null>(null);
   const [unlockHoldMs, setUnlockHoldMs] = useState(0);
   const [unlockDone, setUnlockDone] = useState(false);
@@ -208,6 +235,57 @@ export function StatementPanel({
   useEffect(() => {
     if (!editing) setEntryDate(bookDate);
   }, [bookDate, editing]);
+
+  useEffect(() => {
+    if (!repayAdvanceRequest) return;
+    const kindLabel =
+      (repayAdvanceRequest.kind ?? "salary") === "commission"
+        ? "Advance commission"
+        : "Advance salary";
+    const due = Math.max(
+      0,
+      Number(repayAdvanceRequest.amount) - Number(repayAdvanceRequest.repaid_amount ?? 0),
+    );
+    setEditing(null);
+    setOpeningEditOpen(false);
+    setAddMorePerson(null);
+    setAddMoreKind(null);
+    setAddKind("receipt");
+    setRepayAdvanceId(repayAdvanceRequest.id);
+    setRepayPersonName(repayAdvanceRequest.person_name);
+    setRepayOutstanding(due);
+    setDescription(`${kindLabel} — ${repayAdvanceRequest.person_name}`);
+    setRemarks("");
+    setAmount(due > 0 ? String(due) : "");
+    setEntryDate(bookDate);
+    setError(null);
+    setEntryFormOpen(true);
+    onRepayAdvanceRequestHandled?.();
+  }, [repayAdvanceRequest, bookDate, onRepayAdvanceRequestHandled]);
+
+  useEffect(() => {
+    if (!addMoreAdvanceRequest) return;
+    // Same wording style as cash-book vouchers ("Yathish Incentive advance");
+    // incentive advance and salary advance are the same kind.
+    const kind =
+      (addMoreAdvanceRequest.kind ?? "salary") === "commission" ? "commission" : "salary";
+    const kindLabel = kind === "commission" ? "Commission advance" : "Salary advance";
+    setEditing(null);
+    setOpeningEditOpen(false);
+    setRepayAdvanceId(null);
+    setRepayPersonName(null);
+    setRepayOutstanding(null);
+    setAddKind("voucher");
+    setAddMorePerson(addMoreAdvanceRequest.person_name);
+    setAddMoreKind(kind);
+    setDescription(`${addMoreAdvanceRequest.person_name} ${kindLabel}`);
+    setRemarks("");
+    setAmount("");
+    setEntryDate(bookDate);
+    setError(null);
+    setEntryFormOpen(true);
+    onAddMoreAdvanceRequestHandled?.();
+  }, [addMoreAdvanceRequest, bookDate, onAddMoreAdvanceRequestHandled]);
 
   useEffect(() => {
     return () => {
@@ -552,6 +630,11 @@ export function StatementPanel({
     setDescription("");
     setRemarks("");
     setAmount("");
+    setRepayAdvanceId(null);
+    setRepayPersonName(null);
+    setRepayOutstanding(null);
+    setAddMorePerson(null);
+    setAddMoreKind(null);
     setEntryDate(bookDate);
     setError(null);
     setEntryFormOpen(false);
@@ -564,19 +647,40 @@ export function StatementPanel({
       setError("Choose Receipt or Voucher first.");
       return;
     }
+    const amt = Number(amount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setError("Enter a positive amount.");
+      return;
+    }
+    if (repayAdvanceId && repayOutstanding != null && amt > repayOutstanding + 0.001) {
+      setError(
+        `Amount cannot exceed outstanding advance of ${formatMoney(repayOutstanding)} for ${repayPersonName ?? "this person"}.`,
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     const payload = {
       description: description.trim(),
       remarks: remarks.trim(),
-      amount: Number(amount),
+      amount: amt,
       entry_date: canChangeEntryDate ? entryDate || bookDate : bookDate,
+      advance_id: addKind === "receipt" ? repayAdvanceId || undefined : undefined,
+      advance_more:
+        addKind === "voucher" && addMorePerson
+          ? { person_name: addMorePerson, kind: addMoreKind || "salary" }
+          : undefined,
     };
     try {
       if (editing) {
         if (editing.kind === "receipt") await onUpdateReceipt(editing.id, payload);
         else await onUpdateVoucher(editing.id, payload);
       } else if (addKind === "receipt") {
+        if (repayPersonName && !payload.advance_id) {
+          setError(`Missing advance link for ${repayPersonName}. Close and click Repay again.`);
+          setBusy(false);
+          return;
+        }
         await onAddReceipt(payload);
       } else {
         await onAddVoucher(payload);
@@ -616,7 +720,11 @@ export function StatementPanel({
               : line.entry.entry_date;
         const particulars =
           line.kind === "advance"
-            ? `${(line.entry.kind ?? "salary") === "commission" ? "Commission" : "Salary"} advance — ${line.entry.person_name}`
+            ? `${line.entry.person_name} ${
+                (line.entry.kind ?? "salary") === "commission"
+                  ? "Commission advance"
+                  : "Salary advance"
+              }`
             : line.kind === "advance_repay"
               ? `Advance repaid — ${line.entry.person_name}`
               : line.entry.description;
@@ -1084,7 +1192,11 @@ export function StatementPanel({
                         : line.entry.entry_date;
                   const particulars =
                     line.kind === "advance"
-                      ? `${(line.entry.kind ?? "salary") === "commission" ? "Commission" : "Salary"} advance — ${line.entry.person_name}${
+                      ? `${line.entry.person_name} ${
+                          (line.entry.kind ?? "salary") === "commission"
+                            ? "Commission advance"
+                            : "Salary advance"
+                        }${
                           line.entry.status === "pending"
                             ? " (pending)"
                             : line.entry.status === "repaid"
@@ -1456,11 +1568,15 @@ export function StatementPanel({
               <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
                 {editing
                   ? "Update this receipt or voucher."
-                  : addKind === "receipt"
-                    ? "Enter receipt details."
-                    : "Enter voucher details."}
+                  : repayAdvanceId
+                    ? `Recover advance for ${repayPersonName ?? "this person"}.`
+                    : addMorePerson
+                      ? `Money out · additional advance for ${addMorePerson}.`
+                      : addKind === "receipt"
+                        ? "Enter receipt details."
+                        : "Enter voucher details."}
               </p>
-              {!editing ? (
+              {!editing && !repayAdvanceId && !addMorePerson ? (
                 <button
                   type="button"
                   onClick={() => setAddKind(null)}
@@ -1471,6 +1587,21 @@ export function StatementPanel({
                 </button>
               ) : null}
               <div className="mt-4 grid gap-3">
+                {(repayAdvanceId && repayPersonName) || addMorePerson ? (
+                  <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
+                    Person
+                    <input
+                      readOnly
+                      value={repayPersonName || addMorePerson || ""}
+                      className="rounded-lg border px-3 py-2 text-sm font-semibold"
+                      style={{
+                        borderColor: "var(--line)",
+                        color: "var(--ink)",
+                        background: "var(--bg-deep)",
+                      }}
+                    />
+                  </label>
+                ) : null}
                 <label className="flex flex-col gap-1 text-xs" style={{ color: "var(--ink-muted)" }}>
                   Date
                   <input
@@ -1504,14 +1635,34 @@ export function StatementPanel({
                   <input
                     required
                     type="number"
-                    min="0"
+                    min="0.01"
                     step="0.01"
+                    max={repayOutstanding != null ? repayOutstanding : undefined}
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     className="rounded-lg border px-3 py-2 text-sm"
                     style={{ borderColor: "var(--line)", color: "var(--ink)" }}
                   />
                 </label>
+                {repayAdvanceId && repayOutstanding != null ? (
+                  <p className="text-xs" style={{ color: "var(--ink-muted)" }}>
+                    Deducts from {repayPersonName ?? "advance"} · outstanding{" "}
+                    <span className="font-semibold tabular-nums" style={{ color: "var(--ink)" }}>
+                      {formatMoney(repayOutstanding)}
+                    </span>
+                    {Number(amount) > 0 ? (
+                      <>
+                        {" "}
+                        · due after{" "}
+                        <span className="font-semibold tabular-nums" style={{ color: "var(--ink)" }}>
+                          {formatMoney(
+                            Math.max(0, repayOutstanding - (Number(amount) || 0)),
+                          )}
+                        </span>
+                      </>
+                    ) : null}
+                  </p>
+                ) : null}
               </div>
               {error ? (
                 <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>

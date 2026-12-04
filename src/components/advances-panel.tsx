@@ -1,8 +1,15 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatDisplayDate, formatMoney } from "@/lib/dates";
 import type { Advance, AdvanceStatus } from "@/lib/types";
+
+export type AdvanceRepaymentLine = {
+  date: string;
+  amount: number;
+  via: string;
+};
 
 type Props = {
   title: string;
@@ -17,9 +24,18 @@ type Props = {
   busy?: boolean;
   onAdd: (input: { person_name: string; amount: number; entry_date: string }) => Promise<void>;
   onApprove: (id: string) => Promise<void>;
-  onRepay: (id: string) => Promise<void>;
+  /** Opens Cash Book Add receipt with this advance person preselected. */
+  onRepay: (row: Advance) => void;
+  /** Opens Cash Book voucher (money out) to add more advance for this person. */
+  onAddMore: (row: Advance) => void;
+  onUndoRepay: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onFetchRepayments: (row: Advance) => Promise<AdvanceRepaymentLine[]>;
 };
+
+function outstandingOf(row: Advance) {
+  return Math.max(0, Number(row.amount) - Number(row.repaid_amount ?? 0));
+}
 
 function statusLabel(status: AdvanceStatus) {
   if (status === "pending") return "Pending";
@@ -45,7 +61,10 @@ export function AdvancesPanel({
   onAdd,
   onApprove,
   onRepay,
+  onAddMore,
+  onUndoRepay,
   onDelete,
+  onFetchRepayments,
 }: Props) {
   const nameListId = `${title.replace(/\s+/g, "-").toLowerCase()}-names`;
   const [personName, setPersonName] = useState("");
@@ -53,6 +72,10 @@ export function AdvancesPanel({
   const [formOpen, setFormOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [historyRow, setHistoryRow] = useState<Advance | null>(null);
+  const [historyLines, setHistoryLines] = useState<AdvanceRepaymentLine[]>([]);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const blockedKeys = useMemo(
     () => new Set(blockedNames.map((n) => n.trim().toLowerCase()).filter(Boolean)),
@@ -67,8 +90,8 @@ export function AdvancesPanel({
   const totalOut = useMemo(
     () =>
       rows
-        .filter((r) => r.status === "approved" || r.status === "repaid")
-        .reduce((s, r) => s + Number(r.amount), 0),
+        .filter((r) => r.status === "approved")
+        .reduce((s, r) => s + outstandingOf(r), 0),
     [rows],
   );
   const totalPending = useMemo(
@@ -82,10 +105,6 @@ export function AdvancesPanel({
     const name = personName.trim();
     if (!name) {
       setError("Name is required");
-      return;
-    }
-    if (blockedKeys.has(name.toLowerCase())) {
-      setError(`“${name}” already has an active ${title.toLowerCase()}. Name cannot repeat here.`);
       return;
     }
     const n = Number(amount);
@@ -103,13 +122,37 @@ export function AdvancesPanel({
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to save";
       if (/advances_active_person|duplicate key/i.test(msg)) {
-        setError(`“${name}” already has an active ${title.toLowerCase()}. Name cannot repeat here.`);
+        setError(
+          `Could not add another advance for “${name}”. Run migration 062_advances_allow_multiple_active.sql in Supabase.`,
+        );
       } else {
         setError(msg);
       }
     } finally {
       setSaving(false);
     }
+  }
+
+  async function openRepaymentHistory(row: Advance) {
+    setHistoryRow(row);
+    setHistoryLines([]);
+    setHistoryError(null);
+    setHistoryBusy(true);
+    try {
+      const lines = await onFetchRepayments(row);
+      setHistoryLines(lines);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Could not load repayments");
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
+
+  function closeRepaymentHistory() {
+    setHistoryRow(null);
+    setHistoryLines([]);
+    setHistoryError(null);
+    setHistoryBusy(false);
   }
 
   return (
@@ -206,7 +249,7 @@ export function AdvancesPanel({
               <th className="px-3 py-2.5 font-medium whitespace-nowrap">Sl.no</th>
               <th className="px-3 py-2.5 font-medium">Date</th>
               <th className="px-3 py-2.5 font-medium">Name of the person</th>
-              <th className="px-3 py-2.5 font-medium text-right">Advance amount</th>
+              <th className="px-3 py-2.5 font-medium text-right">Amount due</th>
               <th className="px-3 py-2.5 font-medium">Status</th>
               <th className="w-0 px-2 py-2.5 text-center text-xs font-medium">
                 <span className="sr-only">Actions</span>
@@ -221,23 +264,28 @@ export function AdvancesPanel({
                 </td>
               </tr>
             ) : null}
-            {rows.map((row, index) => (
+            {rows.map((row, index) => {
+              const due = outstandingOf(row);
+              const displayAmount = row.status === "repaid" ? 0 : due;
+              return (
               <tr key={row.id} className="border-t" style={{ borderColor: "var(--line)" }}>
                 <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">{index + 1}</td>
                 <td className="px-3 py-2.5 whitespace-nowrap">
                   {formatDisplayDate(row.entry_date)}
                 </td>
-                <td className="px-3 py-2.5 font-medium">{row.person_name}</td>
+                <td className="px-3 py-2.5 font-medium">
+                  <button
+                    type="button"
+                    onClick={() => void openRepaymentHistory(row)}
+                    className="text-left font-medium underline-offset-2 hover:underline"
+                    style={{ color: "var(--ink)" }}
+                    title={`View repayments for ${row.person_name}`}
+                  >
+                    {row.person_name}
+                  </button>
+                </td>
                 <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                  {formatMoney(row.amount)}
-                  {row.status === "approved" && Number(row.repaid_amount ?? 0) > 0 ? (
-                    <span className="mt-0.5 block text-xs" style={{ color: "var(--ink-muted)" }}>
-                      Due{" "}
-                      {formatMoney(
-                        Math.max(0, Number(row.amount) - Number(row.repaid_amount ?? 0)),
-                      )}
-                    </span>
-                  ) : null}
+                  <span className="font-semibold tabular-nums">{formatMoney(displayAmount)}</span>
                 </td>
                 <td className="px-3 py-2.5 whitespace-nowrap">
                   <span
@@ -274,20 +322,48 @@ export function AdvancesPanel({
                         Approve
                       </button>
                     ) : null}
+                    {row.status === "approved" || row.status === "pending" ? (
+                      <button
+                        type="button"
+                        disabled={saving || busy || !canCreate}
+                        onClick={() => onAddMore(row)}
+                        className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
+                        style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                        title={`Add more advance for ${row.person_name} via voucher (money out)`}
+                      >
+                        Add more
+                      </button>
+                    ) : null}
                     {row.status === "approved" ? (
                       <button
                         type="button"
                         disabled={saving || busy}
+                        onClick={() => onRepay(row)}
+                        className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
+                        style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                        title={`Add receipt to recover ${row.person_name}'s advance`}
+                      >
+                        Repay
+                      </button>
+                    ) : null}
+                    {row.status === "repaid" ? (
+                      <button
+                        type="button"
+                        disabled={saving || busy}
                         onClick={async () => {
-                          if (!confirm(`Mark ${row.person_name}'s advance as repaid? Cash returns to balance.`)) {
+                          if (
+                            !confirm(
+                              `Undo repay for ${row.person_name}? Advance goes back to Approved and cash is marked out again.`,
+                            )
+                          ) {
                             return;
                           }
                           setSaving(true);
                           setError(null);
                           try {
-                            await onRepay(row.id);
+                            await onUndoRepay(row.id);
                           } catch (err) {
-                            setError(err instanceof Error ? err.message : "Repay failed");
+                            setError(err instanceof Error ? err.message : "Undo repay failed");
                           } finally {
                             setSaving(false);
                           }
@@ -295,7 +371,7 @@ export function AdvancesPanel({
                         className="rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-60"
                         style={{ borderColor: "var(--line)", color: "var(--ink)" }}
                       >
-                        Repay
+                        Undo repay
                       </button>
                     ) : null}
                     {(isBoss || row.status === "pending") ? (
@@ -323,7 +399,8 @@ export function AdvancesPanel({
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -337,6 +414,97 @@ export function AdvancesPanel({
           <span className="font-semibold" style={{ color: "var(--danger)" }}>{formatMoney(totalOut)}</span>
         </p>
       </div>
+
+      {historyRow && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+              role="presentation"
+              onClick={closeRepaymentHistory}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="advance-repay-history-title"
+                className="w-full max-w-md rounded-2xl border p-5 shadow-[var(--shadow)]"
+                style={{ background: "var(--panel)", borderColor: "var(--line)" }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3
+                      id="advance-repay-history-title"
+                      className="text-lg font-semibold"
+                      style={{ color: "var(--ink)" }}
+                    >
+                      {historyRow.person_name}
+                    </h3>
+                    <p className="mt-1 text-sm" style={{ color: "var(--ink-muted)" }}>
+                      Advance {formatMoney(historyRow.amount)} · due{" "}
+                      {formatMoney(
+                        historyRow.status === "repaid" ? 0 : outstandingOf(historyRow),
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeRepaymentHistory}
+                    className="rounded-lg border px-2.5 py-1 text-sm font-semibold"
+                    style={{ borderColor: "var(--line)", color: "var(--ink)" }}
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <div className="mt-4 overflow-hidden rounded-xl border" style={{ borderColor: "var(--line)" }}>
+                  <table className="min-w-full text-left text-sm">
+                    <thead style={{ background: "var(--bg-deep)", color: "var(--ink-muted)" }}>
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Date</th>
+                        <th className="px-3 py-2 font-medium">Via</th>
+                        <th className="px-3 py-2 text-right font-medium">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {historyBusy ? (
+                        <tr>
+                          <td colSpan={3} className="px-3 py-6 text-center" style={{ color: "var(--ink-muted)" }}>
+                            Loading…
+                          </td>
+                        </tr>
+                      ) : historyError ? (
+                        <tr>
+                          <td colSpan={3} className="px-3 py-6 text-center" style={{ color: "var(--danger)" }}>
+                            {historyError}
+                          </td>
+                        </tr>
+                      ) : historyLines.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="px-3 py-6 text-center" style={{ color: "var(--ink-muted)" }}>
+                            No repayments yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        historyLines.map((line, i) => (
+                          <tr key={`${line.date}-${i}`} className="border-t" style={{ borderColor: "var(--line)" }}>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {formatDisplayDate(line.date)}
+                            </td>
+                            <td className="px-3 py-2.5">{line.via}</td>
+                            <td className="px-3 py-2.5 text-right tabular-nums font-semibold">
+                              {formatMoney(line.amount)}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </section>
   );
 }

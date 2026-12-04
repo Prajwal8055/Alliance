@@ -61,7 +61,9 @@ export function ProjectManagementPanel() {
   const [stampPercent, setStampPercent] = useState("7.65");
   const [draft, setDraft] = useState<SiteDraft>(emptySite);
   const [editingSiteId, setEditingSiteId] = useState<string | null>(null);
+  const [addingSite, setAddingSite] = useState(false);
   const [page, setPage] = useState(0);
+  const siteFormOpen = addingSite || Boolean(editingSiteId);
 
   const loadProjects = useCallback(async () => {
     const { data, error: err } = await supabase
@@ -113,6 +115,9 @@ export function ProjectManagementPanel() {
         setStampPercent(String(p.stampDutyPercent));
       }
       setPage(0);
+      setAddingSite(false);
+      setEditingSiteId(null);
+      setDraft(emptySite);
       await loadSites(selectedId);
     })();
   }, [selectedId, projects, loadSites]);
@@ -217,11 +222,31 @@ export function ProjectManagementPanel() {
     }
     setDraft(emptySite);
     setEditingSiteId(null);
+    setAddingSite(false);
     await loadSites(selectedId);
+  }
+
+  function closeSiteForm() {
+    setEditingSiteId(null);
+    setAddingSite(false);
+    setDraft(emptySite);
+    setError(null);
+  }
+
+  function openAddSite() {
+    setError(null);
+    setEditingSiteId(null);
+    setDraft(emptySite);
+    setAddingSite(true);
+    window.requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      siteNoInputRef.current?.focus({ preventScroll: true });
+    });
   }
 
   function startEdit(site: UkProjectSite) {
     setError(null);
+    setAddingSite(false);
     setEditingSiteId(site.id);
     setDraft({
       siteNo: site.siteNo,
@@ -252,8 +277,7 @@ export function ProjectManagementPanel() {
       return;
     }
     if (editingSiteId === id) {
-      setEditingSiteId(null);
-      setDraft(emptySite);
+      closeSiteForm();
     }
     await loadSites(selectedId);
   }
@@ -268,9 +292,6 @@ export function ProjectManagementPanel() {
         <h3 className="text-lg font-semibold" style={{ color: "var(--uk-ink)" }}>
           Project Management
         </h3>
-        <p className="mt-1 text-sm" style={{ color: "var(--uk-muted)" }}>
-          Boss only · manage projects, GST %, and CDR site values.
-        </p>
       </div>
 
       {error ? (
@@ -354,72 +375,92 @@ export function ProjectManagementPanel() {
         </div>
       </div>
 
-      <div
-        ref={formRef}
-        className={`uk-card space-y-4 p-4 ${editingSiteId ? "sticky top-3 z-30 shadow-[var(--shadow)]" : ""}`}
-        style={
-          editingSiteId
-            ? {
-                borderColor: "color-mix(in srgb, var(--uk-green) 45%, var(--uk-line))",
-                background: "color-mix(in srgb, var(--uk-green-soft) 55%, white)",
-              }
-            : undefined
-        }
-      >
-        <h4 className="text-sm font-semibold tracking-wide uppercase" style={{ color: "var(--uk-muted)" }}>
-          {editingSiteId
-            ? `Editing site ${draft.siteNo || "—"}`
-            : "CDR sites · add"}
-        </h4>
-        <div className="grid gap-3 sm:grid-cols-3">
-          {(
-            [
-              ["siteNo", "Site no*"],
-              ["facing", "Facing"],
-              ["sqft", "Dimension (sq.ft)"],
-              ["pricePerSqft", "Price / sq.ft"],
-              ["srValuePerSqft", "SR / sq.ft"],
-              ["amcPerSqft", "AMC / sq.ft"],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} className="space-y-1.5">
-              <span className="block text-sm font-medium">{label}</span>
-              <input
-                ref={key === "siteNo" ? siteNoInputRef : undefined}
-                className={`${fieldClass} tabular-nums`}
-                style={fieldStyle}
-                value={draft[key]}
-                onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
-              />
-            </label>
-          ))}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busy || !selectedId}
-            onClick={() => void saveSite()}
-            className="inline-flex h-11 items-center rounded-[12px] px-4 text-sm font-semibold text-white disabled:opacity-50"
-            style={{ background: "var(--uk-green)" }}
-          >
-            {editingSiteId ? "Save site changes" : "Add site to CDR"}
-          </button>
-          {editingSiteId ? (
+      {siteFormOpen ? (
+        <div
+          ref={formRef}
+          className={`uk-card space-y-4 p-4 ${editingSiteId ? "sticky top-3 z-30 shadow-[var(--shadow)]" : ""}`}
+          style={
+            editingSiteId
+              ? {
+                  borderColor: "color-mix(in srgb, var(--uk-green) 45%, var(--uk-line))",
+                  background: "color-mix(in srgb, var(--uk-green-soft) 55%, white)",
+                }
+              : undefined
+          }
+        >
+          <h4 className="text-sm font-semibold tracking-wide uppercase" style={{ color: "var(--uk-muted)" }}>
+            {editingSiteId
+              ? `Editing site ${draft.siteNo || "—"}`
+              : "CDR sites · add"}
+          </h4>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {(
+              [
+                ["siteNo", "Site no*"],
+                ["facing", "Facing"],
+                ["sqft", "Dimension (sq.ft)"],
+                ["pricePerSqft", "Price / sq.ft"],
+                ["srValuePerSqft", "SR / sq.ft"],
+                ["amcPerSqft", "AMC / sq.ft"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="space-y-1.5">
+                <span className="block text-sm font-medium">{label}</span>
+                <input
+                  ref={key === "siteNo" ? siteNoInputRef : undefined}
+                  className={`${fieldClass} tabular-nums`}
+                  style={fieldStyle}
+                  value={draft[key]}
+                  onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy || !selectedId}
+              onClick={() => void saveSite()}
+              className="inline-flex h-11 items-center rounded-[12px] px-4 text-sm font-semibold text-white disabled:opacity-50"
+              style={{ background: "var(--uk-green)" }}
+            >
+              {editingSiteId ? "Save site changes" : "Add site to CDR"}
+            </button>
             <button
               type="button"
               disabled={busy}
-              onClick={() => {
-                setEditingSiteId(null);
-                setDraft(emptySite);
-              }}
+              onClick={closeSiteForm}
               className="inline-flex h-11 items-center rounded-[12px] border bg-white px-4 text-sm font-medium"
               style={{ borderColor: "var(--uk-line)" }}
             >
-              Cancel edit
+              {editingSiteId ? "Cancel edit" : "Cancel"}
             </button>
-          ) : null}
+            {editingSiteId ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void deleteSite(editingSiteId)}
+                className="inline-flex h-11 items-center rounded-[12px] border bg-white px-4 text-sm font-semibold transition hover:bg-[var(--danger-soft)]"
+                style={{ borderColor: "var(--uk-line)", color: "var(--danger)" }}
+              >
+                Delete
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div>
+          <button
+            type="button"
+            disabled={!selectedId}
+            onClick={openAddSite}
+            className="inline-flex h-11 items-center rounded-[12px] px-4 text-sm font-semibold text-white disabled:opacity-50"
+            style={{ background: "var(--uk-green)" }}
+          >
+            Add site to CDR
+          </button>
+        </div>
+      )}
 
       <div className="uk-card overflow-hidden p-0">
         <div className="max-h-[min(36rem,calc(15*3.35rem+2.75rem))] overflow-auto">
@@ -463,25 +504,15 @@ export function ProjectManagementPanel() {
                     <td className="px-4 py-3 text-right tabular-nums">{s.srValuePerSqft ?? "—"}</td>
                     <td className="px-4 py-3 text-right tabular-nums">{s.amcPerSqft ?? "—"}</td>
                     <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          className="inline-flex h-9 items-center rounded-lg px-2.5 text-sm font-semibold transition hover:bg-[var(--uk-green-soft)]"
-                          style={{ color: "var(--uk-green)" }}
-                          onClick={() => startEdit(s)}
-                          aria-pressed={isEditing}
-                        >
-                          {isEditing ? "Editing" : "Edit"}
-                        </button>
-                        <button
-                          type="button"
-                          className="inline-flex h-9 items-center rounded-lg px-2.5 text-sm font-semibold transition hover:bg-[var(--danger-soft)]"
-                          style={{ color: "var(--danger)" }}
-                          onClick={() => void deleteSite(s.id)}
-                        >
-                          Delete
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        className="inline-flex h-9 items-center rounded-lg px-2.5 text-sm font-semibold transition hover:bg-[var(--uk-green-soft)]"
+                        style={{ color: "var(--uk-green)" }}
+                        onClick={() => startEdit(s)}
+                        aria-pressed={isEditing}
+                      >
+                        {isEditing ? "Editing" : "Edit"}
+                      </button>
                     </td>
                   </tr>
                   );

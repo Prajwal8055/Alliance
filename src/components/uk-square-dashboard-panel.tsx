@@ -1,20 +1,31 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { UkProjectSite } from "@/lib/uk-projects";
 import type { UkSquareBooking } from "@/lib/uk-square-data";
 
 type BookingLite = Pick<
   UkSquareBooking,
-  "siteNo" | "clientName" | "facing" | "sqft" | "price" | "status" | "realtors"
+  "slNo" | "siteNo" | "clientName" | "facing" | "sqft" | "price" | "status" | "realtors"
 >;
+
+type AgreementLite = {
+  status: string;
+  registeredOn: string | null;
+};
 
 type Props = {
   sites: UkProjectSite[];
   bookings: BookingLite[];
+  agreements: Map<number, AgreementLite>;
 };
 
-type SiteStatus = "available" | "pending" | "booked";
+type SiteStatus =
+  | "available"
+  | "pending"
+  | "booked"
+  | "agreement_done"
+  | "reg_done";
 
 /** Match CDR ↔ booking site numbers (trim + drop leading zeros on pure digits). */
 function normalizeSiteNo(raw: string | null | undefined): string {
@@ -30,7 +41,9 @@ function normalizeSiteNo(raw: string | null | undefined): string {
 const PIE_COLORS: Record<SiteStatus, string> = {
   available: "#9CA3AF",
   pending: "#E5A84B",
-  booked: "#2F6B4F",
+  booked: "#5B8DEF",
+  agreement_done: "#2F6B4F",
+  reg_done: "#1D4ED8",
 };
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
@@ -51,9 +64,7 @@ function describeSlice(
   return `M ${cx} ${cy} L ${start.x} ${start.y} A ${r} ${r} 0 ${large} 0 ${end.x} ${end.y} Z`;
 }
 
-export function UkSquareDashboardPanel({ sites, bookings }: Props) {
-  const [focusStatus, setFocusStatus] = useState<"all" | SiteStatus>("all");
-
+export function UkSquareDashboardPanel({ sites, bookings, agreements }: Props) {
   const bookingBySite = useMemo(() => {
     const map = new Map<string, BookingLite>();
     for (const b of bookings) {
@@ -70,14 +81,26 @@ export function UkSquareDashboardPanel({ sites, bookings }: Props) {
 
   const counts = useMemo(() => {
     // CDR is the full inventory — never invent sites from bookings alone.
+    // Booked funnel is exclusive: booked → agreement done → reg done.
     let available = 0;
     let pending = 0;
     let booked = 0;
+    let agreementDone = 0;
+    let regDone = 0;
 
     for (const s of sites) {
       const booking = bookingBySite.get(normalizeSiteNo(s.siteNo));
-      if (!booking) available += 1;
-      else if (booking.status === "pending") pending += 1;
+      if (!booking) {
+        available += 1;
+        continue;
+      }
+      if (booking.status === "pending") {
+        pending += 1;
+        continue;
+      }
+      const agree = agreements.get(booking.slNo);
+      if (agree?.registeredOn) regDone += 1;
+      else if (agree?.status === "approved") agreementDone += 1;
       else booked += 1;
     }
 
@@ -86,8 +109,10 @@ export function UkSquareDashboardPanel({ sites, bookings }: Props) {
       available,
       pending,
       booked,
+      agreementDone,
+      regDone,
     };
-  }, [sites, bookingBySite]);
+  }, [sites, bookingBySite, agreements]);
 
   const pieSlices = useMemo(() => {
     const parts: { key: SiteStatus; label: string; value: number; color: string }[] = [
@@ -109,6 +134,18 @@ export function UkSquareDashboardPanel({ sites, bookings }: Props) {
         value: counts.booked,
         color: PIE_COLORS.booked,
       },
+      {
+        key: "agreement_done",
+        label: "Agreement done",
+        value: counts.agreementDone,
+        color: PIE_COLORS.agreement_done,
+      },
+      {
+        key: "reg_done",
+        label: "Reg done",
+        value: counts.regDone,
+        color: PIE_COLORS.reg_done,
+      },
     ];
     const total = parts.reduce((s, p) => s + p.value, 0);
     let angle = 0;
@@ -122,20 +159,18 @@ export function UkSquareDashboardPanel({ sites, bookings }: Props) {
     });
   }, [counts]);
 
-  function toggleFocus(key: SiteStatus) {
-    setFocusStatus((prev) => (prev === key ? "all" : key));
-  }
-
   return (
     <div className="space-y-5">
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-stretch">
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-stretch">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {(
             [
               { label: "Total layouts", value: counts.total, hint: "All sites in CDR" },
               { label: "Available", value: counts.available, hint: "In CDR, not booked" },
               { label: "Pending", value: counts.pending, hint: "Awaiting approval" },
-              { label: "Booked", value: counts.booked, hint: "Approved booking" },
+              { label: "Booked", value: counts.booked, hint: "Approved, agreement pending" },
+              { label: "Agreement done", value: counts.agreementDone, hint: "Agreement approved" },
+              { label: "Reg done", value: counts.regDone, hint: "Registration completed" },
             ] as const
           ).map((m) => (
             <div key={m.label} className="uk-card rounded-[14px] px-3.5 py-3">
@@ -153,7 +188,7 @@ export function UkSquareDashboardPanel({ sites, bookings }: Props) {
         <div
           className="uk-card flex flex-col items-center justify-center gap-3 rounded-[14px] px-4 py-4"
           role="img"
-          aria-label={`Layout mix: ${counts.available} available, ${counts.pending} pending, ${counts.booked} booked`}
+          aria-label={`Layout mix: ${counts.available} available, ${counts.pending} pending, ${counts.booked} booked, ${counts.agreementDone} agreement done, ${counts.regDone} reg done`}
         >
           <p
             className="w-full text-xs font-semibold uppercase tracking-wide"
@@ -169,7 +204,6 @@ export function UkSquareDashboardPanel({ sites, bookings }: Props) {
                 pieSlices.map((slice) => {
                   if (slice.value <= 0) return null;
                   const fullCircle = slice.end - slice.start >= 359.99;
-                  const active = focusStatus === "all" || focusStatus === slice.key;
                   return fullCircle ? (
                     <circle
                       key={slice.key}
@@ -177,18 +211,12 @@ export function UkSquareDashboardPanel({ sites, bookings }: Props) {
                       cy="84"
                       r="72"
                       fill={slice.color}
-                      opacity={active ? 1 : 0.35}
-                      className="cursor-pointer transition-opacity"
-                      onClick={() => toggleFocus(slice.key)}
                     />
                   ) : (
                     <path
                       key={slice.key}
                       d={describeSlice(84, 84, 72, slice.start, slice.end)}
                       fill={slice.color}
-                      opacity={active ? 1 : 0.35}
-                      className="cursor-pointer transition-opacity"
-                      onClick={() => toggleFocus(slice.key)}
                     />
                   );
                 })
@@ -213,39 +241,30 @@ export function UkSquareDashboardPanel({ sites, bookings }: Props) {
             </svg>
           </div>
           <ul className="flex w-full flex-col gap-1.5">
-            {pieSlices.map((slice) => {
-              const active = focusStatus === slice.key;
-              return (
-                <li key={slice.key}>
-                  <button
-                    type="button"
-                    onClick={() => toggleFocus(slice.key)}
-                    className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-sm transition hover:bg-[var(--uk-green-soft)]"
-                    style={{
-                      outline: active ? "1px solid var(--uk-green)" : undefined,
-                    }}
-                  >
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                      style={{ background: slice.color }}
-                      aria-hidden
-                    />
-                    <span className="min-w-0 flex-1 truncate" style={{ color: "var(--uk-ink)" }}>
-                      {slice.label}
-                    </span>
-                    <span className="tabular-nums font-semibold" style={{ color: "var(--uk-ink)" }}>
-                      {slice.value}
-                    </span>
-                    <span
-                      className="w-9 text-right tabular-nums text-xs"
-                      style={{ color: "var(--uk-muted)" }}
-                    >
-                      {slice.pct}%
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
+            {pieSlices.map((slice) => (
+              <li
+                key={slice.key}
+                className="flex w-full items-center gap-2 px-1.5 py-1 text-sm"
+              >
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                  style={{ background: slice.color }}
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1 truncate" style={{ color: "var(--uk-ink)" }}>
+                  {slice.label}
+                </span>
+                <span className="tabular-nums font-semibold" style={{ color: "var(--uk-ink)" }}>
+                  {slice.value}
+                </span>
+                <span
+                  className="w-9 text-right tabular-nums text-xs"
+                  style={{ color: "var(--uk-muted)" }}
+                >
+                  {slice.pct}%
+                </span>
+              </li>
+            ))}
           </ul>
         </div>
       </div>

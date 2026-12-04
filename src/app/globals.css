@@ -173,6 +173,17 @@ a {
   --uk-radius-sm: var(--radius-sm);
   color: var(--ink);
   background: var(--bg);
+  /* Lock shell to the viewport — Tailwind h-svh loses to flex-grow here. */
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.uk-square-app > aside {
+  height: 100%;
+  max-height: 100%;
+  align-self: stretch;
 }
 
 .uk-square-app .uk-card,
